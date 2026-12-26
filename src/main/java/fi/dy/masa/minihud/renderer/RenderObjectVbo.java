@@ -1,440 +1,469 @@
 package fi.dy.masa.minihud.renderer;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import net.minecraft.client.Camera;
-import net.minecraft.client.renderer.texture.SimpleTexture;
-import net.minecraft.client.renderer.texture.TextureContents;
-import net.minecraft.core.BlockPos;
-import net.minecraft.resources.Identifier;
-import net.minecraft.util.ARGB;
-import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import org.joml.Vector4f;
 
-import com.mojang.blaze3d.IndexType;
-import com.mojang.blaze3d.PrimitiveTopology;
-import com.mojang.blaze3d.buffers.GpuBuffer;
-import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.NativeImage;
-import com.mojang.blaze3d.systems.*;
-import com.mojang.blaze3d.textures.GpuTextureView;
-import com.mojang.blaze3d.vertex.BufferBuilder;
-import com.mojang.blaze3d.vertex.ByteBufferBuilder;
-import com.mojang.blaze3d.vertex.MeshData;
-import com.mojang.blaze3d.vertex.VertexFormat;
-import com.mojang.blaze3d.vertex.VertexSorting;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.systems.SamplerCache;
+import com.mojang.blaze3d.vertex.*;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.commands.CommandEncoder;
+import com.mojang.renderpearl.api.commands.RenderPass;
+import com.mojang.renderpearl.api.device.GpuDevice;
+import com.mojang.renderpearl.api.pipeline.IndexType;
+import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
+import com.mojang.renderpearl.api.textures.FilterMode;
+import com.mojang.renderpearl.api.textures.GpuSampler;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
+import net.minecraft.client.Camera;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.RenderPassLayouts;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.client.renderer.texture.TextureContents;
+import net.minecraft.client.renderer.texture.TextureManager;
+import net.minecraft.client.renderer.texture.TextureResources;
+import net.minecraft.core.BlockPos;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.ARGB;
+import net.minecraft.world.phys.Vec3;
+
 import fi.dy.masa.malilib.MaLiLib;
-import fi.dy.masa.malilib.mixin.render.IMixinAbstractTexture;
 import fi.dy.masa.malilib.mixin.render.IMixinBufferBuilder;
 import fi.dy.masa.malilib.render.RenderUtils;
-import fi.dy.masa.minihud.MiniHUD;
+import fi.dy.masa.malilib.render.texture.MaLiLibComplexBinding;
+import fi.dy.masa.malilib.render.texture.MaLiLibComplexTexture;
 
 /**
- * This was primarily copied from RenderContext, but this way
+ * This was primarily copied from {@link fi.dy.masa.malilib.render.RenderContext}, but this way
  * the RenderContainer has full control from within MiniHUD; and
  * it is not AutoClosable so that we can dynamically re-allocate
  * it using the RenderContainer system.
- * For other non-RenderContainer purposes; use RenderContext.
+ * For other non-RenderContainer purposes; use {@link fi.dy.masa.malilib.render.RenderContext}.
  */
 public class RenderObjectVbo
 {
     private Supplier<String> name;
-    private RenderPipeline shader;
+	private VertexFormat format;
+	private PrimitiveTopology topology;
+    private RenderPipeline pipeline;
     private GpuBuffer vertexBuffer;
     @Nullable private GpuBuffer indexBuffer;
     private RenderSystem.AutoStorageIndexBuffer shapeIndex;
     private IndexType indexType;
     private ByteBufferBuilder alloc;
     private BufferBuilder builder;
-    private VertexFormat format;
-    private PrimitiveTopology drawMode;
-	private final HashMap<Integer, SimpleTexture> textures;
+	private final HashMap<Integer, TextureResources> simpleTextures;
+	private final HashMap<Integer, Identifier> simpleTextureToId;
+	private final List<MaLiLibComplexTexture> complexTextures;
 	@Nullable private MeshData.SortState sortState;
 	private float[] offset;
     private int color;
+	private boolean withOverlay;
+	private boolean withLightmap;
     private boolean started;
     private boolean uploaded;
     private int indexCount;
 
-    protected RenderObjectVbo(Supplier<String> name, RenderPipeline shader)
+    protected RenderObjectVbo(Supplier<String> name, @Nonnull RenderPipeline pipeline, final int formatIndex)
     {
         this.name = name;
-        this.format = shader.getVertexFormatBinding(0);
-
-        if (this.format == null)
-        {
-            throw new IllegalArgumentException("Invalid Vertex binding format index: 0");
-        }
-
-        this.drawMode = shader.getPrimitiveTopology();
-        this.alloc = new ByteBufferBuilder(this.format.getVertexSize() * 4);
-        this.builder = new BufferBuilder(this.alloc, this.drawMode, this.format);
-        this.shapeIndex = RenderSystem.getSequentialBuffer(this.drawMode);
-        this.indexType = this.shapeIndex.type();
-        this.shader = shader;
-        this.vertexBuffer = null;
-        this.indexBuffer = null;
-        this.sortState = null;
-        this.indexCount = -1;
-	    this.textures = new HashMap<>();
+	    this.format = pipeline.getVertexFormatBinding(formatIndex);
+	    if (this.format == null)
+	    {
+		    throw new IllegalArgumentException("Invalid Vertex binding format index: "+formatIndex);
+	    }
+	    this.topology = pipeline.getPrimitiveTopology();
+	    this.alloc = new ByteBufferBuilder(this.format.getVertexSize() * 4);
+	    this.builder = new BufferBuilder(this.alloc, this.topology, this.format);
+	    this.shapeIndex = RenderSystem.getSequentialBuffer(this.topology);
+	    this.indexType = this.shapeIndex.type();
+	    this.pipeline = pipeline;
+	    this.vertexBuffer = null;
+	    this.indexBuffer = null;
+	    this.sortState = null;
+	    this.indexCount = -1;
+	    this.simpleTextures = new HashMap<>();
+	    this.simpleTextureToId = new HashMap<>();
+	    this.complexTextures = new ArrayList<>();
+	    this.withOverlay = false;
+	    this.withLightmap = false;
 	    this.offset = new float[]{0f, 0f, 0f};
 	    this.color = -1;
-        this.started = true;
-        this.uploaded = false;
+	    this.started = true;
+	    this.uploaded = false;
     }
 
-    public BufferBuilder start(Supplier<String> name, RenderPipeline shader)
-    {
-        this.reset();
-        this.name = name;
-        this.format = shader.getVertexFormatBinding(0);
+	public BufferBuilder start(Supplier<String> name, @Nonnull RenderPipeline shader, final int formatIndex)
+	{
+		this.reset();
+		this.name = name;
+		this.format = shader.getVertexFormatBinding(formatIndex);
+		if (this.format == null)
+		{
+			throw new IllegalArgumentException("Invalid Vertex binding format index: "+formatIndex);
+		}
+		this.topology = shader.getPrimitiveTopology();
+		this.alloc = new ByteBufferBuilder(this.format.getVertexSize() * 4);
+		this.builder = new BufferBuilder(this.alloc, this.topology, this.format);
+		this.shapeIndex = RenderSystem.getSequentialBuffer(this.topology);
+		this.indexType = this.shapeIndex.type();
+		this.pipeline = shader;
+		this.vertexBuffer = null;
+		this.indexBuffer = null;
+		this.sortState = null;
+		this.indexCount = -1;
+		this.withOverlay = false;
+		this.withLightmap = false;
+		this.offset = new float[]{0f, 0f, 0f};
+		this.color = -1;
+		this.started = true;
+		this.uploaded = false;
+		return this.builder;
+	}
 
-        if (this.format == null)
-        {
-            throw new IllegalArgumentException("Invalid Vertex binding format index: 0");
-        }
+	public boolean isStarted() { return this.started; }
 
-        this.drawMode = shader.getPrimitiveTopology();
-        this.alloc = new ByteBufferBuilder(this.format.getVertexSize() * 4);
-        this.builder = new BufferBuilder(this.alloc, this.drawMode, this.format);
-        this.shapeIndex = RenderSystem.getSequentialBuffer(this.drawMode);
-        this.indexType = this.shapeIndex.type();
-        this.shader = shader;
-        this.vertexBuffer = null;
-        this.indexBuffer = null;
-        this.sortState = null;
-        this.indexCount = -1;
-	    this.offset = new float[]{0f, 0f, 0f};
-	    this.color = -1;
-        this.started = true;
-        this.uploaded = false;
-        return this.builder;
-    }
+	public boolean isUploaded() { return this.uploaded; }
 
-    protected boolean isStarted() { return this.started; }
+	public String getName()
+	{
+		return this.name.get();
+	}
 
-    protected boolean isUploaded() { return this.uploaded; }
+	public BufferBuilder getBuilder()
+	{
+		return this.builder;
+	}
 
-    public String getName()
-    {
-        return this.name.get();
-    }
+	public VertexFormat getSelectedVertexFormat()
+	{
+		return this.format;
+	}
 
-    protected BufferBuilder getBuilder()
-    {
-        return this.builder;
-    }
+	public List<VertexFormat> getShaderFormats()
+	{
+		return this.pipeline.getVertexFormatBindings();
+	}
 
-    public VertexFormat getVertexFormat()
-    {
-        return this.format;
-    }
+	public PrimitiveTopology getShaderTopology()
+	{
+		return this.pipeline.getPrimitiveTopology();
+	}
 
-    public PrimitiveTopology getDrawMode()
-    {
-        return this.drawMode;
-    }
+	/**
+	 * BUILDER PHASE --
+	 * -
+	 * This is to simply ensure that the builder is stored again
+	 * @param builder ()
+	 * @return ()
+	 */
+	public RenderObjectVbo setBuilder(BufferBuilder builder) throws RuntimeException
+	{
+		this.ensureBuilding(builder);
+		this.builder = builder;
+		return this;
+	}
 
-    public VertexFormat getShaderFormat()
-    {
-        if (this.shader != null)
-        {
-            return this.shader.getVertexFormatBinding(0);
-        }
+	public RenderObjectVbo offset(float[] value)
+	{
+		if (value.length != 3)
+		{
+			value = new float[]{0f, 0f, 0f};
+		}
 
-        return this.format;
-    }
+		this.offset[0] = value[0];
+		this.offset[1] = value[1];
+		this.offset[2] = value[2];
 
-    public PrimitiveTopology getShaderDrawMode()
-    {
-        if (this.shader != null)
-        {
-            return this.shader.getPrimitiveTopology();
-        }
+		return this;
+	}
 
-        return this.drawMode;
-    }
+	public RenderObjectVbo color(int color)
+	{
+		this.color = color;
+		return this;
+	}
 
-    /**
-     * BUILDER PHASE --
-     * -
-     * This is to simply ensure that the builder is stored again
-     * @param builder ()
-     * @return ()
-     */
-    protected RenderObjectVbo setBuilder(BufferBuilder builder) throws RuntimeException
-    {
-        this.ensureBuilding(builder);
-        this.builder = builder;
-        return this;
-    }
+	public RenderObjectVbo withOverlay()
+	{
+		this.withOverlay = true;
+		return this;
+	}
 
-    protected RenderObjectVbo offset(float[] value)
-    {
-        if (value.length != 3)
-        {
-            value = new float[]{0f, 0f, 0f};
-        }
+	public RenderObjectVbo withLightmap()
+	{
+		this.withLightmap = true;
+		return this;
+	}
 
-        this.offset[0] = value[0];
-        this.offset[1] = value[1];
-        this.offset[2] = value[2];
+	/**
+	 * UPLOAD PHASE --
+	 * -
+	 * This uploads the BufferBuilder to the GpuBuffer for Drawing
+	 */
+	public void upload() throws RuntimeException
+	{
+		this.upload(false);
+	}
 
-        return this;
-    }
+	public void upload(boolean shouldResort) throws RuntimeException
+	{
+		this.ensureSafeNoShader();
+		this.ensureBuilding(this.builder);
 
-    protected RenderObjectVbo color(int color)
-    {
-        this.color = color;
-        return this;
-    }
+		try (MeshData meshData = this.builder.build())
+		{
+			if (meshData != null)
+			{
+				this.upload(meshData, shouldResort);
+			}
+			else
+			{
+				throw new RuntimeException("Empty Mesh Data!");
+			}
+		}
+	}
 
-    /**
-     * UPLOAD PHASE --
-     * -
-     * This uploads the BufferBuilder to the GpuBuffer for Drawing
-     */
-    protected void upload() throws RuntimeException
-    {
-        this.upload(false);
-    }
+	public void upload(BufferBuilder builder) throws RuntimeException
+	{
+		this.upload(builder, false);
+	}
 
-    protected void upload(boolean shouldResort) throws RuntimeException
-    {
-        this.ensureSafeNoShader();
-        this.ensureBuilding(this.builder);
+	public void upload(BufferBuilder builder, boolean shouldResort) throws RuntimeException
+	{
+		this.ensureSafeNoShader();
+		this.ensureBuilding(builder);
+		this.builder = builder;
 
-        try (MeshData meshData = this.builder.build())
-        {
-            if (meshData != null)
-            {
-                this.upload(meshData, shouldResort);
-            }
-            else
-            {
-                throw new RuntimeException("Empty Mesh Data!");
-            }
-        }
-    }
+		try (MeshData meshData = this.builder.build())
+		{
+			if (meshData != null)
+			{
+				this.upload(meshData, shouldResort);
+			}
+			else
+			{
+				throw new RuntimeException("Empty Mesh Data!");
+			}
+		}
+	}
 
-    protected void upload(BufferBuilder builder) throws RuntimeException
-    {
-        this.upload(builder, false);
-    }
+	public void upload(MeshData meshData, boolean shouldResort) throws RuntimeException
+	{
+		this.ensureSafeNoShader();
 
-    protected void upload(BufferBuilder builder, boolean shouldResort) throws RuntimeException
-    {
-        this.ensureSafeNoShader();
-        this.ensureBuilding(builder);
-        this.builder = builder;
+		if (RenderSystem.isOnRenderThread() && meshData != null)
+		{
+			int expectedSize = meshData.vertexBuffer().remaining();
 
-        try (MeshData meshData = this.builder.build())
-        {
-            if (meshData != null)
-            {
-                this.upload(meshData, shouldResort);
-            }
-            else
-            {
-                throw new RuntimeException("Empty Mesh Data!");
-            }
-        }
-    }
+			if (this.vertexBuffer != null)
+			{
+				this.vertexBuffer.close();
+			}
 
-    public void upload(MeshData meshData, boolean shouldResort) throws RuntimeException
-    {
-        this.ensureSafeNoShader();
+			if (this.indexBuffer != null)
+			{
+				this.indexBuffer.close();
+				this.indexBuffer = null;
+			}
 
-        if (RenderSystem.isOnRenderThread() && meshData != null)
-        {
-            int expectedSize = meshData.vertexBuffer().remaining();
+			GpuDevice device = RenderSystem.tryGetDevice();
 
-            if (this.vertexBuffer != null)
-            {
-                this.vertexBuffer.close();
-            }
+			if (device == null)
+			{
+				MaLiLib.LOGGER.warn("RenderObjectVbo#upload: GpuDevice is null for renderer '{}'", this.name.get());
+				return;
+			}
 
-            if (this.indexBuffer != null)
-            {
-                this.indexBuffer.close();
-                this.indexBuffer = null;
-            }
+			if (this.vertexBuffer == null)
+			{
+				// BufferType.VERTICES - 40
+				this.vertexBuffer = device.createBuffer(() -> this.name.get()+" VertexBuffer", 40, expectedSize);
+			}
+			else if (this.vertexBuffer.size() < expectedSize)
+			{
+				this.vertexBuffer.close();
+				this.vertexBuffer = device.createBuffer(() -> this.name.get()+" VertexBuffer", 40, expectedSize);
+			}
 
-            if (this.vertexBuffer == null)
-            {
-                this.vertexBuffer = RenderSystem.getDevice().createBuffer(() -> this.name.get()+" VertexBuffer", 40, expectedSize);
-            }
-            else if (this.vertexBuffer.size() < expectedSize)
-            {
-                this.vertexBuffer.close();
-                this.vertexBuffer = RenderSystem.getDevice().createBuffer(() -> this.name.get()+" VertexBuffer", 40, expectedSize);
-            }
+			CommandEncoder encoder = device.createCommandEncoder();
 
-            CommandEncoder encoder = RenderSystem.getDevice().createCommandEncoder();
+			if (!this.vertexBuffer.isClosed())
+			{
+				encoder.writeToBuffer(this.vertexBuffer.slice(), meshData.vertexBuffer());
+			}
+			else
+			{
+				throw new RuntimeException("Vertex Buffer is closed!");
+			}
 
-            if (!this.vertexBuffer.isClosed())
-            {
-                encoder.writeToBuffer(this.vertexBuffer.slice(), meshData.vertexBuffer());
-            }
-            else
-            {
-                throw new RuntimeException("Vertex Buffer is closed!");
-            }
+			// Resorting
+			if (shouldResort && meshData.indexBuffer() != null)
+			{
+				if (this.indexBuffer != null && this.indexBuffer.size() >= meshData.indexBuffer().remaining())
+				{
+					if (!this.indexBuffer.isClosed())
+					{
+						encoder.writeToBuffer(this.indexBuffer.slice(), meshData.indexBuffer());
+					}
+				}
+				else
+				{
+					if (this.indexBuffer != null)
+					{
+						this.indexBuffer.close();
+					}
 
-            // Resorting
-            if (shouldResort && meshData.indexBuffer() != null)
-            {
-                if (this.indexBuffer != null && this.indexBuffer.size() >= meshData.indexBuffer().remaining())
-                {
-                    if (!this.indexBuffer.isClosed())
-                    {
-                        encoder.writeToBuffer(this.indexBuffer.slice(), meshData.indexBuffer());
-                    }
-                }
-                else
-                {
-                    if (this.indexBuffer != null)
-                    {
-                        this.indexBuffer.close();
-                    }
+					// BufferType.INDICES --> 72
+					this.indexBuffer = device.createBuffer(() -> this.name.get()+" IndexBuffer", 72, meshData.indexBuffer());
+				}
+			}
+			else if (this.indexBuffer != null)
+			{
+				this.indexBuffer.close();
+				this.indexBuffer = null;
+			}
 
-                    this.indexBuffer = RenderSystem.getDevice().createBuffer(() -> this.name.get()+" IndexBuffer", 72, meshData.indexBuffer());
-                }
-            }
-            else if (this.indexBuffer != null)
-            {
-                this.indexBuffer.close();
-                this.indexBuffer = null;
-            }
-
-            this.indexCount = meshData.drawState().indexCount();
-            this.indexType = meshData.drawState().indexType();
-            this.uploaded = true;
+			this.indexCount = meshData.drawState().indexCount();
+			this.indexType = meshData.drawState().indexType();
+			this.uploaded = true;
 //            meshData.close();
-        }
-    }
+		}
+	}
 
-    /**
-     * INDEX RESORTING PHASE --
-     * -
-     * This uploads the IndexBuffer for resorting
-     */
-    protected VertexSorting createVertexSorter(float x, float y, float z)
-    {
-        return VertexSorting.byDistance(x, y, z);
-    }
+	/**
+	 * INDEX RESORTING PHASE --
+	 * -
+	 * Performs the Index Buffer Resorting
+	 */
+	protected VertexSorting createVertexSorter(float x, float y, float z)
+	{
+		return VertexSorting.byDistance(x, y, z);
+	}
 
-    public VertexSorting createVertexSorter(Vec3 pos)
-    {
-        return this.createVertexSorter(pos, BlockPos.ZERO);
-    }
+	public VertexSorting createVertexSorter(Vec3 pos)
+	{
+		return this.createVertexSorter(pos, BlockPos.ZERO);
+	}
 
-    protected VertexSorting createVertexSorter(Camera camera)
-    {
-        return this.createVertexSorter(camera.position(), BlockPos.ZERO);
-    }
+	public VertexSorting createVertexSorter(Camera camera)
+	{
+		return this.createVertexSorter(camera.position(), BlockPos.ZERO);
+	}
 
-    protected VertexSorting createVertexSorter(Camera camera, BlockPos origin)
-    {
-        return this.createVertexSorter(camera.position(), origin);
-    }
+	public VertexSorting createVertexSorter(Camera camera, BlockPos origin)
+	{
+		return this.createVertexSorter(camera.position(), origin);
+	}
 
-    protected VertexSorting createVertexSorter(Vec3 pos, BlockPos origin)
-    {
-        return VertexSorting.byDistance((float)(pos.x - (double)origin.getX()), (float)(pos.y - (double) origin.getY()), (float)(pos.z - (double) origin.getZ()));
-    }
+	public VertexSorting createVertexSorter(Vec3 pos, BlockPos origin)
+	{
+		return VertexSorting.byDistance((float)(pos.x - (double)origin.getX()), (float)(pos.y - (double) origin.getY()), (float)(pos.z - (double) origin.getZ()));
+	}
 
-    public void startResorting(@Nonnull MeshData meshData, @Nonnull VertexSorting sorter) throws RuntimeException
-    {
-        this.ensureSafeNoBuffer();
+	public void startResorting(@Nonnull MeshData meshData, @Nonnull VertexSorting sorter) throws RuntimeException
+	{
+		this.ensureSafeNoBuffer();
 
-        if (RenderSystem.isOnRenderThread())
-        {
-            this.sortState = meshData.sortQuads(this.alloc, sorter);
-            this.resortTranslucent(sorter);
-        }
-    }
+		if (RenderSystem.isOnRenderThread())
+		{
+			this.sortState = meshData.sortQuads(this.alloc, sorter, ChunkSectionLayer.TRANSLUCENT);
+			this.resortTranslucent(sorter);
+		}
+	}
 
-    protected boolean shouldResort()
-    {
-        return this.sortState != null;
-    }
+	public boolean shouldResort()
+	{
+		return this.sortState != null;
+	}
 
-    protected void resortTranslucent(@Nonnull VertexSorting sorter) throws RuntimeException
-    {
-        this.ensureSafeNoBuffer();
+	public void resortTranslucent(@Nonnull VertexSorting sorter) throws RuntimeException
+	{
+		this.ensureSafeNoBuffer();
 
-        if (RenderSystem.isOnRenderThread())
-        {
-            if (this.sortState == null)
-            {
-                throw new RuntimeException("Sort State is empty!");
-            }
+		if (RenderSystem.isOnRenderThread())
+		{
+			if (this.sortState == null)
+			{
+				throw new RuntimeException("Sort State is empty!");
+			}
 
-            ByteBufferBuilder.Result result = this.sortState.buildSortedIndexBuffer(this.alloc, sorter);
+			ByteBufferBuilder.Result result = this.sortState.buildSortedIndexBuffer(this.alloc, sorter);
 
-            if (result != null)
-            {
-                this.uploadIndex(result);
-                result.close();
-            }
-            else
-            {
-                throw new RuntimeException("Unable to Store Sorting Data in Result Buffer!");
-            }
-        }
-    }
+			if (result != null)
+			{
+				this.uploadIndex(result);
+				result.close();
+			}
+			else
+			{
+				throw new RuntimeException("Unable to Store Sorting Data in Result Buffer!");
+			}
+		}
+	}
 
-    protected void uploadIndex(@Nonnull ByteBufferBuilder.Result buffer) throws RuntimeException
-    {
-        this.ensureSafeNoBuffer();
+	public void uploadIndex(@Nonnull ByteBufferBuilder.Result buffer) throws RuntimeException
+	{
+		this.ensureSafeNoBuffer();
 
-        if (RenderSystem.isOnRenderThread())
-        {
-            GpuDevice device = RenderSystem.tryGetDevice();
+		if (RenderSystem.isOnRenderThread())
+		{
+			GpuDevice device = RenderSystem.tryGetDevice();
 
-            if (device == null)
-            {
-                MaLiLib.LOGGER.warn("RenderContext#uploadIndex: GpuDevice is null for renderer '{}'", this.name.get());
-                return;
-            }
+			if (device == null)
+			{
+				MaLiLib.LOGGER.warn("RenderObjectVbo#uploadIndex: GpuDevice is null for renderer '{}'", this.name.get());
+				return;
+			}
 
-            if (this.indexBuffer == null)
-            {
-                this.indexBuffer = device.createBuffer(() -> this.name.get()+" IndexBuffer", 72, buffer.byteBuffer());
-            }
-            else
-            {
-                if (!this.indexBuffer.isClosed())
-                {
-                    device.createCommandEncoder().writeToBuffer(this.indexBuffer.slice(), buffer.byteBuffer());
-                }
-                else
-                {
-                    throw new RuntimeException("Index Buffer is closed!");
-                }
-            }
-        }
-    }
+			if (this.indexBuffer == null)
+			{
+				this.indexBuffer = device.createBuffer(() -> this.name.get()+" IndexBuffer", 72, buffer.byteBuffer());
+			}
+			else
+			{
+				if (!this.indexBuffer.isClosed())
+				{
+					device.createCommandEncoder().writeToBuffer(this.indexBuffer.slice(), buffer.byteBuffer());
+				}
+				else
+				{
+					throw new RuntimeException("Index Buffer is closed!");
+				}
+			}
+		}
+	}
 
 	/**
 	 * BIND TEXTURE PHASE --
 	 * -
-	 * Performs the Texture Binding/Unbind for the "Shader Texture" layer
+	 * Performs the Texture Binding/Unbind for a simple "Shader Texture" layer
 	 * -------------------------------------------------------------------
 	 * [Sampler0] - Main or Atlas Texture
 	 * [Sampler1] - Overlay Texture
 	 * [Sampler2] - Lightmap Texture
 	 */
-	protected void bindTexture(Identifier id, int textureId, int width, int height) throws RuntimeException
+	public void bindTexture(Identifier id, int textureId, int width, int height) throws RuntimeException
 	{
 		this.ensureSafeNoBuffer();
+
+		if (this.needsComplexTextures())
+		{
+			throw new RuntimeException("Needs Complex Textures!");
+		}
 
 		if (textureId < 0 || textureId > 12)
 		{
@@ -446,7 +475,8 @@ public class RenderObjectVbo
 			// Verify that we potentially have the correct texture by checking various values
 			while (!this.isTextureValid(textureId, width, height))
 			{
-				this.textures.put(textureId, (SimpleTexture) RenderUtils.tex().getTexture(id));
+				this.simpleTextures.put(textureId, (TextureResources) RenderUtils.tex().getTexture(id));
+				this.simpleTextureToId.put(textureId, id);
 
 				if (this.isTextureValid(textureId, width, height))
 				{
@@ -460,34 +490,41 @@ public class RenderObjectVbo
 		}
 
 		// General failure & cleanup
-		if (this.textures.containsKey(textureId))
+		if (this.simpleTextures.containsKey(textureId))
 		{
 			// Simple texture rebind since we already have a valid texture
 			return;
 		}
 
-		MiniHUD.LOGGER.error("bindTexture: Error uploading texture [{}]", id.toString());
+		MaLiLib.LOGGER.error("bindTexture: Error uploading texture [{}]", id.toString());
 
-		if (this.textures.containsKey(textureId))
+		if (this.simpleTextures.containsKey(textureId))
 		{
-			try (SimpleTexture tex = this.textures.remove(textureId))
+			TextureResources tex = this.simpleTextures.remove(textureId);
+
+			if (tex != null)
 			{
-				tex.close();
+				try
+				{
+					tex.close();
+				}
+				catch (Exception ignored) {}
 			}
-			catch (Exception ignored) {}
 		}
 	}
 
 	private boolean isTextureValid(int textureId, int width, int height)
 	{
-		if (this.textures.isEmpty() || !this.textures.containsKey(textureId))
+		if (this.simpleTextures.isEmpty() || !this.simpleTextures.containsKey(textureId) ||
+				this.simpleTextureToId.isEmpty() || !this.simpleTextureToId.containsKey(textureId))
 		{
 			return false;
 		}
 
-		SimpleTexture tex = this.textures.get(textureId);
+		TextureResources tex = this.simpleTextures.get(textureId);
+		Identifier id = this.simpleTextureToId.get(textureId);
 
-		try (TextureContents content = tex.loadContents(RenderUtils.mc().getResourceManager()))
+		try (TextureContents content = TextureContents.load(RenderUtils.mc().getResourceManager(), id))
 		{
 			NativeImage image = content.image();
 
@@ -498,21 +535,22 @@ public class RenderObjectVbo
 		}
 		catch (Exception e)
 		{
-			this.textures.remove(textureId).close();
+			this.simpleTextures.remove(textureId).close();
+			this.simpleTextureToId.remove(textureId);
 			return false;
 		}
 
-		if (((IMixinAbstractTexture) tex).malilib_getGlTextureView() == null ||
-			tex.getTextureView().isClosed())
+		if (tex.textureView() == null || tex.textureView().isClosed())
 		{
-			this.textures.remove(textureId).close();
+			this.simpleTextures.remove(textureId).close();
+			this.simpleTextureToId.remove(textureId);
 			return false;
 		}
 
 		return true;
 	}
 
-	protected void unbindTexture(@Nullable Identifier id)
+	public void unbindTexture(@Nullable Identifier id)
 	{
 		if (id != null)
 		{
@@ -521,385 +559,477 @@ public class RenderObjectVbo
 
 		List<Integer> list = new ArrayList<>();
 
-		for (Integer key : this.textures.keySet())
+		for (Map.Entry<Integer, Identifier> entry : this.simpleTextureToId.entrySet())
 		{
-			if (this.textures.get(key).resourceId().equals(id))
+			if (entry.getValue().equals(id))
 			{
-				list.add(key);
+				list.add(entry.getKey());
 			}
 		}
 
 		for (Integer key : list)
 		{
-			try (SimpleTexture tex = this.textures.remove(key))
+			TextureResources tex = this.simpleTextures.remove(key);
+			this.simpleTextureToId.remove(key);
+
+			if (tex != null)
 			{
-				RenderUtils.tex().release(tex.resourceId());
-				tex.close();
+				try
+				{
+					RenderUtils.tex().release(id);
+					tex.close();
+				}
+				catch (Exception ignored) {}
 			}
-			catch (Exception ignored) {}
 		}
 	}
-    /**
-     * DRAW PHASE --
-     * -
-     * Performs the Renderer draw to the specified Frame Buffer
-     */
-    protected void draw() throws RuntimeException
-    {
-        this.draw(false);
-    }
 
-    protected void draw(boolean shouldResort) throws RuntimeException
-    {
-        this.ensureSafeNoBuffer();
-        this.ensureBuilding(this.builder);
-        MeshData meshData = this.builder.build();
+	/**
+	 * COMPLEX BIND TEXTURE PHASE --
+	 * -
+	 * Performs the Texture Binding/Unbind for a complex "Shader Texture" layer
+	 * -------------------------------------------------------------------
+	 * [Sampler0] - Main or Atlas Texture
+	 * [Sampler1] - Overlay Texture
+	 * [Sampler2] - Lightmap Texture
+	 */
+	public void prepareComplexTextures(List<MaLiLibComplexBinding> additional)
+	{
+		this.ensureSafeNoBuffer();
+		Minecraft mc = Minecraft.getInstance();
+		SamplerCache samplers = RenderSystem.getSamplerCache();
 
-        if (meshData != null)
-        {
-            this.draw(meshData, shouldResort);
-            meshData.close();
-        }
-    }
+		this.complexTextures.clear();
 
-	protected void draw(MeshData meshData) throws RuntimeException
+		if (this.withOverlay)
+		{
+			OverlayTexture overlay = mc.gameRenderer.overlayTexture();
+			this.complexTextures.add(new MaLiLibComplexTexture("Sampler1", overlay.getTextureView(), samplers.getClampToEdge(FilterMode.LINEAR)));
+		}
+		if (this.withLightmap)
+		{
+			GpuTextureView lightmap = mc.gameRenderer.lightmap();
+			this.complexTextures.add(new MaLiLibComplexTexture("Sampler2", lightmap, samplers.getClampToEdge(FilterMode.LINEAR)));
+		}
+
+		if (!additional.isEmpty())
+		{
+			TextureManager tex = mc.getTextureManager();
+
+			additional.forEach((entry) ->
+			                   {
+				                   TextureResources texture = (TextureResources) tex.getTexture(entry.location());
+				                   GpuSampler sampler = entry.sampler().get();
+
+				                   if (texture.textureView() != null)
+				                   {
+					                   this.complexTextures.add(
+							                   new MaLiLibComplexTexture(
+									                   entry.name(), texture.textureView(),
+									                   sampler != null ? sampler : texture.sampler())
+					                   );
+				                   }
+			                   });
+		}
+	}
+
+	private boolean needsComplexTextures()
+	{
+		return this.withOverlay || this.withLightmap;
+	}
+
+	/**
+	 * DRAW PHASE --
+	 * -
+	 * Performs the Renderer draw to the specified Frame Buffer
+	 */
+	public void draw() throws RuntimeException
+	{
+		this.draw(false);
+	}
+
+	public void draw(boolean shouldResort) throws RuntimeException
+	{
+		this.ensureSafeNoBuffer();
+		this.ensureBuilding(this.builder);
+		MeshData meshData = this.builder.build();
+
+		if (meshData != null)
+		{
+			this.draw(meshData, shouldResort);
+			meshData.close();
+		}
+	}
+
+	public void draw(MeshData meshData) throws RuntimeException
 	{
 		this.ensureSafeNoBuffer();
 		this.draw(null, meshData, false, false, false);
 	}
 
-	protected void draw(MeshData meshData, boolean shouldResort) throws RuntimeException
+	public void draw(MeshData meshData, boolean shouldResort) throws RuntimeException
 	{
 		this.ensureSafeNoBuffer();
 		this.draw(null, meshData, shouldResort, false, false);
 	}
 
-	protected void draw(MeshData meshData, boolean shouldResort, boolean setColor) throws RuntimeException
+	public void draw(MeshData meshData, boolean shouldResort, boolean setColor) throws RuntimeException
 	{
 		this.ensureSafeNoBuffer();
 		this.draw(null, meshData, shouldResort, setColor, false);
 	}
 
-	protected void draw(MeshData meshData, boolean shouldResort, boolean setColor, boolean useOffset) throws RuntimeException
+	public void draw(MeshData meshData, boolean shouldResort, boolean setColor, boolean useOffset) throws RuntimeException
 	{
 		this.ensureSafeNoBuffer();
 		this.draw(null, meshData, shouldResort, setColor, useOffset);
 	}
 
-	protected void draw(@Nullable RenderTarget otherFb, MeshData meshData, boolean shouldResort) throws RuntimeException
+	public void draw(@Nullable RenderTarget otherFb, MeshData meshData, boolean shouldResort) throws RuntimeException
 	{
 		this.ensureSafeNoBuffer();
 		this.draw(otherFb, meshData, shouldResort, false, false);
 	}
 
-	protected void draw(@Nullable RenderTarget otherFb, MeshData meshData, boolean shouldResort,
+	public void draw(@Nullable RenderTarget otherFb, MeshData meshData, boolean shouldResort,
 	                 boolean setColor, boolean useOffset) throws RuntimeException
-    {
-        this.ensureSafeNoBuffer();
+	{
+		this.ensureSafeNoBuffer();
 
-        if (RenderSystem.isOnRenderThread())
-        {
-            if (meshData == null)
-            {
-                this.indexCount = 0;
-            }
-            else
-            {
-                if (this.indexCount < 1)
-                {
-                    //MiniHUD.LOGGER.warn("RenderContext#draw() [{}] --> upload()", this.name.get());
-                    this.upload(meshData, shouldResort);
-                }
-            }
+		if (RenderSystem.isOnRenderThread())
+		{
+			if (meshData == null)
+			{
+				this.indexCount = 0;
+			}
+			else
+			{
+				// Create & upload buffer
+				if (this.indexCount < 1)
+				{
+					//MaLiLib.LOGGER.warn("RenderObjectVbo#draw() [{}] --> upload()", this.name.get());
+					this.upload(meshData, shouldResort);
+				}
+			}
 
-            if (this.indexCount > 0)
-            {
-                float[] rgba = new float[]{ARGB.redFloat(this.color), ARGB.greenFloat(this.color), ARGB.blueFloat(this.color), ARGB.alphaFloat(this.color)};
+			// Draw
+			if (this.indexCount > 0)
+			{
+				float[] rgba = {ARGB.redFloat(this.color), ARGB.greenFloat(this.color), ARGB.blueFloat(this.color), ARGB.alphaFloat(this.color)};
 
-                this.drawInternal(otherFb, rgba, setColor, useOffset);
-            }
-        }
-    }
+				//MaLiLib.LOGGER.warn("RenderObjectVbo#drawPost() [{}] --> drawInternal()", this.name.get());
+				this.drawInternal(otherFb, rgba, setColor, useOffset);
+			}
+		}
+	}
 
-	protected void drawPost() throws RuntimeException
+	public void drawPost() throws RuntimeException
 	{
 		this.ensureSafeNoTexture();
 		this.drawPost(null, false, false);
 	}
 
-	protected void drawPost(boolean setColor) throws RuntimeException
+	public void drawPost(boolean setColor) throws RuntimeException
 	{
 		this.ensureSafeNoTexture();
 		this.drawPost(null, setColor, false);
 	}
 
-	protected void drawPost(@Nullable RenderTarget otherFb) throws RuntimeException
+	public void drawPost(@Nullable RenderTarget otherFb) throws RuntimeException
 	{
 		this.ensureSafeNoTexture();
 		this.drawPost(otherFb, false, false);
 	}
 
-	protected void drawPost(@Nullable RenderTarget otherFb, boolean setColor) throws RuntimeException
+	public void drawPost(@Nullable RenderTarget otherFb, boolean setColor) throws RuntimeException
 	{
 		this.ensureSafeNoTexture();
 		this.drawPost(otherFb, setColor, false);
 	}
 
-	protected void drawPost(@Nullable RenderTarget otherFb, boolean setColor, boolean useOffset) throws RuntimeException
-    {
-        this.ensureSafeNoTexture();
+	public void drawPost(@Nullable RenderTarget otherFb, boolean setColor, boolean useOffset) throws RuntimeException
+	{
+		this.ensureSafeNoTexture();
 
-        if (this.indexCount > 0)
-        {
-            float[] rgba = new float[]{ARGB.redFloat(this.color), ARGB.greenFloat(this.color), ARGB.blueFloat(this.color), ARGB.alphaFloat(this.color)};
+		if (this.indexCount > 0)
+		{
+			float[] rgba = new float[]{ARGB.redFloat(this.color), ARGB.greenFloat(this.color), ARGB.blueFloat(this.color), ARGB.alphaFloat(this.color)};
 
-            //MiniHUD.LOGGER.warn("RenderContext#drawPost() [{}] --> drawInternal()", this.name.get());
-//            RenderSystem.setShaderColor(rgba[0], rgba[1], rgba[2], rgba[3]);
-            this.drawInternal(otherFb, rgba, setColor, useOffset);
-//            RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
-        }
-    }
+			this.drawInternal(otherFb, rgba, setColor, useOffset);
+		}
+	}
 
-    private void drawInternal(@Nullable RenderTarget otherFb, float[] rgba, boolean setColor, boolean useOffset) throws RuntimeException
-    {
-        this.ensureSafeNoTexture();
+	private void drawInternal(@Nullable RenderTarget otherTarget, float[] rgba, boolean setColor, boolean useOffset) throws RuntimeException
+	{
+		this.ensureSafeNoTexture();
 
-        if (RenderSystem.isOnRenderThread())
-        {
-            Vector4f colorMod = new Vector4f(1f, 1f, 1f, 1f);
-            Vector3f modelOffset = new Vector3f();
-            Matrix4f texMatrix = new Matrix4f();
-            float line = 0.0f;
+		if (RenderSystem.isOnRenderThread())
+		{
+			Vector4f colorMod = new Vector4f(1f, 1f, 1f, 1f);
+			Vector3f modelOffset = new Vector3f(0f, 0f, 0f);
+			Matrix4f texMatrix = new Matrix4f();
+//            float line = 0.0f;
 
-            if (setColor)
-            {
-                colorMod.set(rgba);
-            }
+			if (setColor)
+			{
+				colorMod.set(rgba);
+			}
 
-            if (useOffset)
-            {
-                modelOffset.set(this.offset);
-            }
+			if (useOffset)
+			{
+				modelOffset.set(this.offset);
+			}
 
-            GpuDevice device = RenderSystem.getDevice();
+			GpuDevice device = RenderSystem.getDevice();
 
-            if (device == null)
-            {
-                MiniHUD.LOGGER.warn("RenderContext#drawInternal: GpuDevice is null for renderer '{}'", this.name.get());
-                return;
-            }
+			if (device == null)
+			{
+				MaLiLib.LOGGER.warn("RenderObjectVbo#drawInternal: GpuDevice is null for renderer '{}'", this.name.get());
+				return;
+			}
 
-            RenderTarget mainFb = RenderUtils.mainTarget();
-            GpuTextureView texture1;
-            GpuTextureView texture2;
+			RenderTarget mainTarget = RenderUtils.mainTarget();
+			GpuTextureView texture1;
+			GpuTextureView texture2;
 
-            if (otherFb != null)
-            {
-                texture1 = otherFb.getColorTextureView();
-                texture2 = otherFb.useDepth ? otherFb.getDepthTextureView() : null;
-            }
-            else
-            {
-                texture1 = mainFb.getColorTextureView();
-                texture2 = mainFb.useDepth ? mainFb.getDepthTextureView() : null;
-            }
+			if (otherTarget != null)
+			{
+				texture1 = otherTarget.getColorTextureView();
+				texture2 = otherTarget.hasDepth() ? otherTarget.getDepthTextureView() : null;
+			}
+			else
+			{
+				texture1 = mainTarget.getColorTextureView();
+				texture2 = mainTarget.hasDepth() ? mainTarget.getDepthTextureView() : null;
+			}
 
-            //MiniHUD.LOGGER.warn("RenderContext#drawInternal() [{}] --> new renderPass", this.name.get());
-            GpuBuffer indexBuffer = this.shapeIndex.getBuffer(this.indexCount);
-            GpuBufferSlice gpuSlice = RenderSystem.getDynamicUniforms()
-                                                  .writeTransform(
-                                                          RenderSystem.getModelViewMatrixCopy(),
-                                                          colorMod,
-                                                          modelOffset,
-                                                          texMatrix);
+			//MaLiLib.LOGGER.warn("RenderObjectVbo#drawInternal() [{}] --> new renderPass", this.name.get());
+			GpuBuffer indexBuffer = this.shapeIndex.getBuffer(this.indexCount);
 
-            try (RenderPass pass = device.createCommandEncoder()
-                     .createRenderPass(this.name,
-                                       texture1, Optional.empty(),
-                                       texture2, OptionalDouble.empty()))
-            {
-                //MiniHUD.LOGGER.warn("RenderContext#drawInternal() [{}] renderPass --> setPipeline() [{}]", this.name.get(), this.shader.getLocation().toString());
-                pass.setPipeline(this.shader);
+			//MaLiLib.LOGGER.warn("RenderObjectVbo#drawInternal() [{}] renderPass --> setUniform() // lineWidth [{}]", this.name.get(), width);
 
-                ScissorState scissorState = RenderSystem.getScissorStateForRenderTypeDraws();
+			GpuBufferSlice gpuSlice = RenderSystem.getDynamicUniforms()
+			                                      .writeTransform(
+					                                      RenderSystem.getModelViewMatrixCopy(),
+					                                      colorMod,
+					                                      modelOffset,
+					                                      texMatrix);
 
-                if (scissorState.enabled())
-                {
-                    pass.enableScissor(scissorState.x(), scissorState.y(), scissorState.width(), scissorState.height());
-                }
+			// Attach Frame buffers
+			try (RenderPass pass = device.createCommandEncoder()
+			                             .createRenderPass(this.name, RenderPassLayouts.COLOR_DEPTH, texture1, texture2)
+			)
+			{
+//                MaLiLib.LOGGER.warn("RenderObjectVbo#drawInternal() [{}] renderPass --> setPipeline() [{}] // isDevelopment [{}]", this.name.get(), this.shader.getLocation().toString(), RenderPassImpl.IS_DEVELOPMENT);
+				pass.setPipeline(RenderSystem.getCompiledPipeline(this.pipeline, pass.activeSubpass()));
 
-                RenderSystem.bindDefaultUniforms(pass);
-                pass.setUniform("DynamicTransforms", gpuSlice);
+				// TODO Add Scissor params
+//                if (scissorState.enabled())
+//                {
+//                    pass.enableScissor(scissorState.x(), scissorState.y(), scissorState.width(), scissorState.height());
+//                }
 
-                if (this.indexBuffer == null)
-                {
-                    pass.setIndexBuffer(indexBuffer, this.shapeIndex.type());
-                }
-                else
-                {
-                    pass.setIndexBuffer(this.indexBuffer, this.indexType);
-                }
+				RenderSystem.bindDefaultUniforms(pass);
+				pass.setUniform("DynamicTransforms", gpuSlice);
 
-                //MiniHUD.LOGGER.warn("RenderContext#drawInternal() [{}] renderPass --> setVertexBuffer() [0]", this.name.get());
-                pass.setVertexBuffer(0, this.vertexBuffer.slice());
+				//MaLiLib.LOGGER.warn("RenderObjectVbo#drawInternal() [{}] renderPass --> setIndexBuffer() [{}]", this.name.get(), this.bufferIndex);
+				if (this.indexBuffer == null)
+				{
+					pass.setIndexBuffer(indexBuffer, this.shapeIndex.type());
+				}
+				else
+				{
+					pass.setIndexBuffer(this.indexBuffer, this.indexType);
+				}
 
-	            if (!this.textures.isEmpty())
-	            {
-		            for (int i = 0; i < this.textures.size(); i++)
-		            {
-			            if (this.textures.containsKey(i))
-			            {
-				            SimpleTexture tex = this.textures.get(i);
+				//MaLiLib.LOGGER.warn("RenderObjectVbo#drawInternal() [{}] renderPass --> setVertexBuffer() [0]", this.name.get());
+				pass.setVertexBuffer(0, this.vertexBuffer.slice());
 
-				            if (tex != null)
-				            {
-					            pass.bindTexture("Sampler"+i, tex.getTextureView(), tex.getSampler());
-				            }
-			            }
-		            }
-	            }
+				if (!this.complexTextures.isEmpty())
+				{
+					for (MaLiLibComplexTexture entry : this.complexTextures)
+					{
+						pass.setUniform(entry.name(), entry.texture(), entry.sampler());
+					}
+				}
+				else if (!this.simpleTextures.isEmpty())
+				{
+					for (int i = 0; i < this.simpleTextures.size(); i++)
+					{
+						if (this.simpleTextures.containsKey(i))
+						{
+							TextureResources tex = this.simpleTextures.get(i);
 
-                //MiniHUD.LOGGER.warn("RenderContext#drawInternal() [{}] renderPass --> drawIndexed() [0, {}]", this.name.get(), this.bufferIndex);
-                pass.drawIndexed(this.indexCount, 1, 0, 0, 0);
-            }
+							if (tex != null)
+							{
+								pass.setUniform("Sampler"+i, tex.textureView(), tex.sampler());
+							}
+						}
+					}
+				}
 
-            //MiniHUD.LOGGER.warn("RenderContext#drawInternal() [{}] --> END", this.name.get());
-        }
-    }
+				//MaLiLib.LOGGER.warn("RenderObjectVbo#drawInternal() [{}] renderPass --> drawIndexed() [0, {}]", this.name.get(), this.bufferIndex);
+				pass.drawIndexed(this.indexCount, 1, 0, 0, 0);
+			}
 
-    private void ensureBuilding(BufferBuilder builder) throws RuntimeException
-    {
-        if (!((IMixinBufferBuilder) builder).malilib_isBuilding())
-        {
-            throw new RuntimeException("Buffer Builder is not building!");
-        }
-        else if (((IMixinBufferBuilder) builder).malilib_getVertexCount() == 0)
-        {
-            throw new RuntimeException("Buffer Builder vertices are zero!");
-        }
-        else if (((IMixinBufferBuilder) builder).malilib_getVertexPointer() == -1L)
-        {
-            throw new RuntimeException("Buffer Builder has no vertices!");
-        }
-    }
+			//MaLiLib.LOGGER.warn("RenderObjectVbo#drawInternal() [{}] --> END", this.name.get());
+		}
+	}
 
-    private void ensureSafeNoShader() throws RuntimeException
-    {
-        if (!this.started)
-        {
-            throw new RuntimeException("Context not started!");
-        }
-        else if (this.alloc == null)
-        {
-            throw new RuntimeException("Allocator not valid!");
-        }
-        else if (this.builder == null)
-        {
-            throw new RuntimeException("Buffer Builder not valid!");
-        }
+	private void ensureBuilding(BufferBuilder builder) throws RuntimeException
+	{
+		// Check BufferBuilder status
+		if (!((IMixinBufferBuilder) builder).malilib_isBuilding())
+		{
+			throw new RuntimeException("Buffer Builder is not building!");
+		}
 
-        if (this.name.get().isEmpty())
-        {
-            this.name = () -> "RenderObjectVbo";
-        }
-    }
+		if (((IMixinBufferBuilder) builder).malilib_getVertexCount() == 0)
+		{
+			throw new RuntimeException("Buffer Builder vertices are zero!");
+		}
 
-    private void ensureSafeNoBuffer() throws RuntimeException
-    {
-        this.ensureSafeNoShader();
+		if (((IMixinBufferBuilder) builder).malilib_getVertexPointer() == -1L)
+		{
+			throw new RuntimeException("Buffer Builder has no vertices!");
+		}
+	}
 
-        if (this.shader == null)
-        {
-            throw new RuntimeException("Shader Pipeline not valid!");
-        }
-    }
+	private void ensureSafeNoShader() throws RuntimeException
+	{
+		if (!this.started)
+		{
+			throw new RuntimeException("Context not started!");
+		}
 
-    private void ensureSafeNoTexture() throws RuntimeException
-    {
-        this.ensureSafeNoBuffer();
+		if (this.alloc == null)
+		{
+			throw new RuntimeException("Allocator not valid!");
+		}
 
-        if (this.vertexBuffer == null)
-        {
-            throw new RuntimeException("GpuBuffer not uploaded!");
-        }
-    }
+		if (this.builder == null)
+		{
+			throw new RuntimeException("Buffer Builder not valid!");
+		}
 
-    private void ensureSafe()
-    {
-        this.ensureSafeNoTexture();
+		if (this.name.get().isEmpty())
+		{
+			this.name = () -> "RenderObjectVbo";
+		}
+	}
 
-	    if (this.textures.isEmpty())
-        {
-            throw new RuntimeException("A Texture Object is expected to be bound");
-        }
-    }
+	private void ensureSafeNoBuffer() throws RuntimeException
+	{
+		this.ensureSafeNoShader();
 
-    protected void reset()
-    {
-        if (this.vertexBuffer != null)
-        {
-            this.vertexBuffer.close();
-            this.vertexBuffer = null;
-        }
+		if (this.pipeline == null)
+		{
+			throw new RuntimeException("Shader Pipeline not valid!");
+		}
+	}
 
-        if (this.indexBuffer != null)
-        {
-            this.indexBuffer.close();
-            this.indexBuffer = null;
-        }
+	private void ensureSafeNoTexture() throws RuntimeException
+	{
+		this.ensureSafeNoBuffer();
 
-        if (this.sortState != null)
-        {
-            this.sortState = null;
-        }
+		if (this.vertexBuffer == null)
+		{
+			throw new RuntimeException("GpuBuffer not uploaded!");
+		}
+	}
 
-        if (this.builder != null)
-        {
-            if (((IMixinBufferBuilder) this.builder).malilib_isBuilding() &&
-                ((IMixinBufferBuilder) this.builder).malilib_getVertexCount() != 0)
-            {
-                try
-                {
-                    MeshData meshData = this.builder.build();
+	private void ensureSafe()
+	{
+		this.ensureSafeNoTexture();
 
-                    if (meshData != null)
-                    {
-                        meshData.close();
-                    }
-                }
-                catch (Exception ignored) { }
-            }
+		if (this.simpleTextures.isEmpty())
+		{
+			throw new RuntimeException("A Texture Object is expected to be bound");
+		}
+	}
 
-            this.builder = null;
-        }
+	public void reset()
+	{
+		if (this.vertexBuffer != null)
+		{
+			this.vertexBuffer.close();
+			this.vertexBuffer = null;
+		}
 
-        if (this.alloc != null)
-        {
-            this.alloc.close();
-            this.alloc = null;
-        }
+		if (this.indexBuffer != null)
+		{
+			this.indexBuffer.close();
+			this.indexBuffer = null;
+		}
 
-        this.indexCount = -1;
-        this.indexType = null;
-	    this.offset = new float[]{0f, 0f, 0f};
-	    this.color = -1;
-        this.started = false;
-        this.uploaded = false;
-    }
+		if (this.sortState != null)
+		{
+			this.sortState = null;
+		}
 
-    protected void close()
-    {
-	    if (!this.textures.isEmpty())
-	    {
-		    for (SimpleTexture tex : this.textures.values())
-		    {
-			    RenderUtils.tex().release(tex.resourceId());
-			    tex.close();
-		    }
+		if (this.builder != null)
+		{
+			if (((IMixinBufferBuilder) this.builder).malilib_isBuilding() &&
+					((IMixinBufferBuilder) this.builder).malilib_getVertexCount() != 0)
+			{
+				try
+				{
+					MeshData meshData = this.builder.build();
 
-		    this.textures.clear();
-	    }
+					if (meshData != null)
+					{
+						meshData.close();
+					}
+				}
+				catch (Exception ignored) { }
+			}
 
-        this.reset();
-    }
+			this.builder = null;
+		}
+
+		if (this.alloc != null)
+		{
+			this.alloc.close();
+			this.alloc = null;
+		}
+
+		this.indexCount = -1;
+		this.indexType = null;
+		this.offset = new float[]{0f, 0f, 0f};
+		this.color = -1;
+		this.started = false;
+		this.uploaded = false;
+	}
+
+	public void close() throws Exception
+	{
+		if (!this.simpleTextures.isEmpty())
+		{
+			for (Map.Entry<Integer, TextureResources> entry : this.simpleTextures.entrySet())
+			{
+				Identifier id = this.simpleTextureToId.getOrDefault(entry.getKey(), null);
+
+				if (id != null)
+				{
+					RenderUtils.tex().release(id);
+				}
+
+				entry.getValue().close();
+			}
+
+			this.simpleTextures.clear();
+		}
+
+		if (!this.simpleTextureToId.isEmpty())
+		{
+			this.simpleTextureToId.clear();
+		}
+
+		if (!this.complexTextures.isEmpty())
+		{
+			this.complexTextures.clear();
+		}
+
+		this.reset();
+	}
 }

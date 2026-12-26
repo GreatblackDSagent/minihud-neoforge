@@ -7,11 +7,11 @@ import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.util.profiling.ProfilerFiller;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.Vec3;
 
 import fi.dy.masa.malilib.render.MaLiLibPipelines;
 import fi.dy.masa.malilib.util.EntityUtils;
@@ -42,6 +42,7 @@ public class ShapeBox extends ShapeBase
     protected Vec3d gridEndOffset;
 
     private AABB renderBox;
+    protected BlockPos centerPos;
     private boolean hasData;
 
     public ShapeBox()
@@ -73,6 +74,7 @@ public class ShapeBox extends ShapeBase
         this.gridStartOffset = Vec3d.ZERO;
         this.gridEndOffset = Vec3d.ZERO;
         this.renderBox = null;
+        this.centerPos = BlockPos.ZERO;
         this.hasData = false;
         this.useCulling = false;
     }
@@ -205,6 +207,17 @@ public class ShapeBox extends ShapeBase
         this.setNeedsUpdate();
     }
 
+    public Vec3d getCenter()
+    {
+        return Vec3d.of(this.getBox().getCenter());
+    }
+
+    public BlockPos getCenterPos()
+    {
+        final Vec3d center = this.getCenter();
+        return BlockPos.containing(center.x(), center.y(), center.z());
+    }
+
     @Override
     public boolean shouldRender(Minecraft mc)
     {
@@ -213,10 +226,16 @@ public class ShapeBox extends ShapeBase
     }
 
     @Override
-    public void update(Vec3 cameraPos, Entity entity, Minecraft mc, ProfilerFiller profiler)
+    public void update(Vec3d cameraPos, Entity entity, Minecraft mc, ProfilerFiller profiler)
     {
         this.renderBox = this.box.move(-cameraPos.x, -cameraPos.y, -cameraPos.z);
         this.hasData = true;
+
+        if (this.shouldRenderCenterBlock())
+        {
+            this.centerPos = this.getCenterPos();
+        }
+
         this.render(cameraPos, mc, profiler);
         this.needsUpdate = false;
     }
@@ -228,7 +247,7 @@ public class ShapeBox extends ShapeBase
     }
 
     @Override
-    public void render(Vec3 cameraPos, Minecraft mc, ProfilerFiller profiler)
+    public void render(Vec3d cameraPos, Minecraft mc, ProfilerFiller profiler)
     {
         this.allocateBuffers(this.renderLines);
         this.renderBoxQuads(cameraPos, mc, profiler);
@@ -247,7 +266,7 @@ public class ShapeBox extends ShapeBase
         this.hasData = false;
     }
 
-    protected void renderBoxQuads(Vec3 cameraPos, Minecraft mc, ProfilerFiller profiler)
+    protected void renderBoxQuads(Vec3d cameraPos, Minecraft mc, ProfilerFiller profiler)
     {
         if (mc.level == null || mc.player == null)
         {
@@ -256,10 +275,15 @@ public class ShapeBox extends ShapeBase
 
         profiler.push("box_quads");
         RenderObjectVbo ctx = this.renderObjects.getFirst();
-        BufferBuilder builder = ctx.start(() -> "minihud:box/quads", this.renderThroughShape ? MaLiLibPipelines.MINIHUD_SHAPE_NO_DEPTH_OFFSET : MaLiLibPipelines.MINIHUD_SHAPE_OFFSET_NO_CULL);
+        BufferBuilder builder = ctx.start(() -> "minihud:box/quads", this.renderThroughShape ? MaLiLibPipelines.POSITION_COLOR_MASA_NO_DEPTH : MaLiLibPipelines.POSITION_COLOR_MASA_LEQUAL_DEPTH_OFFSET_3, 0);
         PoseStack matrices = new PoseStack();
 
         matrices.pushPose();
+
+        if (this.shouldRenderCenterBlock())
+        {
+            fi.dy.masa.malilib.render.RenderUtils.drawBlockBoundingBoxSidesBatchedQuads(this.centerPos, cameraPos.toVanilla(), this.color, 0.001, builder);
+        }
 
         for (Direction side : PositionUtils.ALL_DIRECTIONS)
         {
@@ -279,7 +303,7 @@ public class ShapeBox extends ShapeBase
 
                 if (this.shouldResort)
                 {
-                    ctx.startResorting(meshData, ctx.createVertexSorter(cameraPos));
+                    ctx.startResorting(meshData, ctx.createVertexSorter(cameraPos.toVanilla()));
                 }
 
                 meshData.close();
@@ -294,7 +318,7 @@ public class ShapeBox extends ShapeBase
         profiler.pop();
     }
 
-    protected void renderBoxOutlines(Vec3 cameraPos, Minecraft mc, ProfilerFiller profiler)
+    protected void renderBoxOutlines(Vec3d cameraPos, Minecraft mc, ProfilerFiller profiler)
     {
         if (mc.level == null || mc.player == null || !this.renderLines)
         {
@@ -306,11 +330,16 @@ public class ShapeBox extends ShapeBase
 //        Color4f color = Configs.Colors.SHAPE_OUTLINES.getColor();
 
         RenderObjectVbo ctx = this.renderObjects.get(1);
-        BufferBuilder builder = ctx.start(() -> "minihud:box/outlines", MaLiLibPipelines.DEBUG_LINES_MASA_SIMPLE_LEQUAL_DEPTH);
+        BufferBuilder builder = ctx.start(() -> "minihud:box/outlines", this.renderThroughShape ? MaLiLibPipelines.FAKE_LINES_TRANSLUCENT_NO_DEPTH : MaLiLibPipelines.FAKE_LINES_TRANSLUCENT_LEQUAL_DEPTH_OFFSET_4, 0);
         PoseStack matrices = new PoseStack();
 
         matrices.pushPose();
         PoseStack.Pose e = matrices.last();
+
+        if (this.shouldRenderCenterBlock())
+        {
+            fi.dy.masa.malilib.render.RenderUtils.drawBlockBoundingBoxOutlinesBatchedFakeLines(this.centerPos, cameraPos.toVanilla(), this.colorLines, 0.001, this.glLineWidth, builder);
+        }
 
         this.renderBoxEnabledEdgeLines(this.renderBox, this.colorLines, this.enabledSidesMask, builder, e, this.glLineWidth);
 
@@ -380,9 +409,8 @@ public class ShapeBox extends ShapeBase
 
         for (double y = box.minY + this.gridStartOffset.y; y <= end; y += this.gridSize.y)
         {
-            //.setNormal(e, 0.0f, 0.0f, 0.0f)
-            buffer.addVertex(e, (float) x, (float) y, (float) min).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
-            buffer.addVertex(e, (float) x, (float) y, (float) max).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
+            buffer.addVertex(e, (float) x, (float) y, (float) min).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 0.0F, 1.0F).setLineWidth(lineWidth);
+            buffer.addVertex(e, (float) x, (float) y, (float) max).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 0.0F, 1.0F).setLineWidth(lineWidth);
         }
 
         end = box.maxZ - this.gridEndOffset.z;
@@ -391,8 +419,8 @@ public class ShapeBox extends ShapeBase
 
         for (double z = box.minZ + this.gridStartOffset.z; z <= end; z += this.gridSize.z)
         {
-            buffer.addVertex(e, (float) x, (float) min, (float) z).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
-            buffer.addVertex(e, (float) x, (float) max, (float) z).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
+            buffer.addVertex(e, (float) x, (float) min, (float) z).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 1.0F, 0.0F).setLineWidth(lineWidth);
+            buffer.addVertex(e, (float) x, (float) max, (float) z).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 1.0F, 0.0F).setLineWidth(lineWidth);
         }
     }
 
@@ -404,8 +432,8 @@ public class ShapeBox extends ShapeBase
 
         for (double x = box.minX + this.gridStartOffset.x; x <= end; x += this.gridSize.x)
         {
-            buffer.addVertex(e, (float) x, (float) y, (float) min).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
-            buffer.addVertex(e, (float) x, (float) y, (float) max).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
+            buffer.addVertex(e, (float) x, (float) y, (float) min).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 0.0F, 1.0F).setLineWidth(lineWidth);
+            buffer.addVertex(e, (float) x, (float) y, (float) max).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 0.0F, 1.0F).setLineWidth(lineWidth);
         }
 
         end = box.maxZ - this.gridEndOffset.z;
@@ -414,8 +442,8 @@ public class ShapeBox extends ShapeBase
 
         for (double z = box.minZ + this.gridStartOffset.z; z <= end; z += this.gridSize.z)
         {
-            buffer.addVertex(e, (float) min, (float) y, (float) z).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
-            buffer.addVertex(e, (float) max, (float) y, (float) z).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
+            buffer.addVertex(e, (float) min, (float) y, (float) z).setColor(color.r, color.g, color.b, color.a).setNormal(1.0F, 0.0F, 0.0F).setLineWidth(lineWidth);
+            buffer.addVertex(e, (float) max, (float) y, (float) z).setColor(color.r, color.g, color.b, color.a).setNormal(1.0F, 0.0F, 0.0F).setLineWidth(lineWidth);
         }
     }
 
@@ -427,8 +455,8 @@ public class ShapeBox extends ShapeBase
 
         for (double x = box.minX + this.gridStartOffset.x; x <= end; x += this.gridSize.x)
         {
-            buffer.addVertex(e, (float) x, (float) min, (float) z).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
-            buffer.addVertex(e, (float) x, (float) max, (float) z).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
+            buffer.addVertex(e, (float) x, (float) min, (float) z).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 1.0F, 0.0F).setLineWidth(lineWidth);
+            buffer.addVertex(e, (float) x, (float) max, (float) z).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 1.0F, 0.0F).setLineWidth(lineWidth);
         }
 
         end = box.maxY - this.gridEndOffset.y;
@@ -437,8 +465,8 @@ public class ShapeBox extends ShapeBase
 
         for (double y = box.minY + this.gridStartOffset.y; y <= end; y += this.gridSize.y)
         {
-            buffer.addVertex(e, (float) min, (float) y, (float) z).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
-            buffer.addVertex(e, (float) max, (float) y, (float) z).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
+            buffer.addVertex(e, (float) min, (float) y, (float) z).setColor(color.r, color.g, color.b, color.a).setNormal(1.0F, 0.0F, 0.0F).setLineWidth(lineWidth);
+            buffer.addVertex(e, (float) max, (float) y, (float) z).setColor(color.r, color.g, color.b, color.a).setNormal(1.0F, 0.0F, 0.0F).setLineWidth(lineWidth);
         }
     }
 
@@ -526,76 +554,76 @@ public class ShapeBox extends ShapeBase
         // Lines along the x-axis
         if (down || north)
         {
-            buffer.addVertex(e, minX, minY, minZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
-            buffer.addVertex(e, maxX, minY, minZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
+            buffer.addVertex(e, minX, minY, minZ).setColor(color.r, color.g, color.b, color.a).setNormal(1.0F, 0.0F, 0.0F).setLineWidth(lineWidth);
+            buffer.addVertex(e, maxX, minY, minZ).setColor(color.r, color.g, color.b, color.a).setNormal(1.0F, 0.0F, 0.0F).setLineWidth(lineWidth);
         }
 
         if (up || north)
         {
-            buffer.addVertex(e, minX, maxY, minZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
-            buffer.addVertex(e, maxX, maxY, minZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
+            buffer.addVertex(e, minX, maxY, minZ).setColor(color.r, color.g, color.b, color.a).setNormal(1.0F, 0.0F, 0.0F).setLineWidth(lineWidth);
+            buffer.addVertex(e, maxX, maxY, minZ).setColor(color.r, color.g, color.b, color.a).setNormal(1.0F, 0.0F, 0.0F).setLineWidth(lineWidth);
         }
 
         if (down || south)
         {
-            buffer.addVertex(e, minX, minY, maxZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
-            buffer.addVertex(e, maxX, minY, maxZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
+            buffer.addVertex(e, minX, minY, maxZ).setColor(color.r, color.g, color.b, color.a).setNormal(1.0F, 0.0F, 0.0F).setLineWidth(lineWidth);
+            buffer.addVertex(e, maxX, minY, maxZ).setColor(color.r, color.g, color.b, color.a).setNormal(1.0F, 0.0F, 0.0F).setLineWidth(lineWidth);
         }
 
         if (up || south)
         {
-            buffer.addVertex(e, minX, maxY, maxZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
-            buffer.addVertex(e, maxX, maxY, maxZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
+            buffer.addVertex(e, minX, maxY, maxZ).setColor(color.r, color.g, color.b, color.a).setNormal(1.0F, 0.0F, 0.0F).setLineWidth(lineWidth);
+            buffer.addVertex(e, maxX, maxY, maxZ).setColor(color.r, color.g, color.b, color.a).setNormal(1.0F, 0.0F, 0.0F).setLineWidth(lineWidth);
         }
 
         // Lines along the z-axis
         if (down || west)
         {
-            buffer.addVertex(e, minX, minY, minZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
-            buffer.addVertex(e, minX, minY, maxZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
+            buffer.addVertex(e, minX, minY, minZ).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 0.0F, 1.0F).setLineWidth(lineWidth);
+            buffer.addVertex(e, minX, minY, maxZ).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 0.0F, 1.0F).setLineWidth(lineWidth);
         }
 
         if (up || west)
         {
-            buffer.addVertex(e, minX, maxY, minZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
-            buffer.addVertex(e, minX, maxY, maxZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
+            buffer.addVertex(e, minX, maxY, minZ).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 0.0F, 1.0F).setLineWidth(lineWidth);
+            buffer.addVertex(e, minX, maxY, maxZ).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 0.0F, 1.0F).setLineWidth(lineWidth);
         }
 
         if (down || east)
         {
-            buffer.addVertex(e, maxX, minY, minZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
-            buffer.addVertex(e, maxX, minY, maxZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
+            buffer.addVertex(e, maxX, minY, minZ).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 0.0F, 1.0F).setLineWidth(lineWidth);
+            buffer.addVertex(e, maxX, minY, maxZ).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 0.0F, 1.0F).setLineWidth(lineWidth);
         }
 
         if (up || east)
         {
-            buffer.addVertex(e, maxX, maxY, minZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
-            buffer.addVertex(e, maxX, maxY, maxZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
+            buffer.addVertex(e, maxX, maxY, minZ).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 0.0F, 1.0F).setLineWidth(lineWidth);
+            buffer.addVertex(e, maxX, maxY, maxZ).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 0.0F, 1.0F).setLineWidth(lineWidth);
         }
 
         // Lines along the y-axis
         if (north || west)
         {
-            buffer.addVertex(e, minX, minY, minZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
-            buffer.addVertex(e, minX, maxY, minZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
+            buffer.addVertex(e, minX, minY, minZ).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 1.0F, 0.0F).setLineWidth(lineWidth);
+            buffer.addVertex(e, minX, maxY, minZ).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 1.0F, 0.0F).setLineWidth(lineWidth);
         }
 
         if (south || west)
         {
-            buffer.addVertex(e, minX, minY, maxZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
-            buffer.addVertex(e, minX, maxY, maxZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
+            buffer.addVertex(e, minX, minY, maxZ).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 1.0F, 0.0F).setLineWidth(lineWidth);
+            buffer.addVertex(e, minX, maxY, maxZ).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 1.0F, 0.0F).setLineWidth(lineWidth);
         }
 
         if (north || east)
         {
-            buffer.addVertex(e, maxX, minY, minZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
-            buffer.addVertex(e, maxX, maxY, minZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
+            buffer.addVertex(e, maxX, minY, minZ).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 1.0F, 0.0F).setLineWidth(lineWidth);
+            buffer.addVertex(e, maxX, maxY, minZ).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 1.0F, 0.0F).setLineWidth(lineWidth);
         }
 
         if (south || east)
         {
-            buffer.addVertex(e, maxX, minY, maxZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
-            buffer.addVertex(e, maxX, maxY, maxZ).setColor(color.r, color.g, color.b, color.a).setLineWidth(lineWidth);
+            buffer.addVertex(e, maxX, minY, maxZ).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 1.0F, 0.0F).setLineWidth(lineWidth);
+            buffer.addVertex(e, maxX, maxY, maxZ).setColor(color.r, color.g, color.b, color.a).setNormal(0.0F, 1.0F, 0.0F).setLineWidth(lineWidth);
         }
     }
 

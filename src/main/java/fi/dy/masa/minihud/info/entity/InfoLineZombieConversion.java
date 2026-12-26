@@ -18,9 +18,10 @@ import fi.dy.masa.minihud.Reference;
 import fi.dy.masa.minihud.config.InfoToggle;
 import fi.dy.masa.minihud.info.InfoLine;
 import fi.dy.masa.minihud.info.InfoLineContext;
-import fi.dy.masa.minihud.mixin.entity.IMixinSkeletonEntity;
-import fi.dy.masa.minihud.mixin.entity.IMixinZombieEntity;
-import fi.dy.masa.minihud.mixin.entity.IMixinZombieVillagerEntity;
+import fi.dy.masa.minihud.mixin.entity.IMixinConversionTracker;
+import fi.dy.masa.minihud.mixin.entity.IMixinSkeleton;
+import fi.dy.masa.minihud.mixin.entity.IMixinZombie;
+import fi.dy.masa.minihud.mixin.entity.IMixinZombieVillager;
 import fi.dy.masa.minihud.util.MiscUtils;
 
 public class InfoLineZombieConversion extends InfoLine
@@ -70,12 +71,22 @@ public class InfoLineZombieConversion extends InfoLine
         }
         else if (entityType.equals(EntityTypes.ZOMBIE))
         {
-            Pair<Integer, Integer> zombieDoctor = DataEntityUtils.getDrownedConversionTimer(data);
-            conversionTimer = zombieDoctor.getLeft();
+            Pair<Integer, Integer> zombieDoctor1 = DataEntityUtils.getDrownedConversionTimer(data);
+            Pair<Integer, Integer> zombieDoctor2 = DataEntityUtils.getFrostbiteConversionTime(data);
+
+            if (zombieDoctor1.getLeft() > 0)
+            {
+                conversionTimer = zombieDoctor1.getLeft();
+            }
+            else if (zombieDoctor2.getLeft() > 0)
+            {
+                conversionTimer = zombieDoctor2.getLeft();
+            }
         }
         else if (entityType.equals(EntityTypes.SKELETON))
         {
-            conversionTimer = DataEntityUtils.getStrayConversionTime(data);
+            Pair<Integer, Integer> strayDoctor = DataEntityUtils.getStrayConversionTime(data);
+            conversionTimer = strayDoctor.getLeft();
         }
 
         if (conversionTimer > 0)
@@ -98,11 +109,27 @@ public class InfoLineZombieConversion extends InfoLine
         switch (ent)
         {
             case ZombieVillager zombie ->
-                    conversionTimer = ((IMixinZombieVillagerEntity) zombie).minihud_conversionTimer();
+                    conversionTimer = ((IMixinZombieVillager) zombie).minihud_conversionTimer();
             case Zombie zombert ->
-                    conversionTimer = ((IMixinZombieEntity) zombert).minihud_ticksUntilWaterConversion();
+            {
+                int zombieDoctor1 = ((IMixinConversionTracker) ((IMixinZombie) zombert).minihud_drowningTracker()).minihud_getConversionTime();
+                int zombieDoctor2 = ((IMixinConversionTracker) ((IMixinZombie) zombert).minihud_freezingTracker()).minihud_getConversionTime();
+
+                if (zombieDoctor1 > 0)
+                {
+                    conversionTimer = zombieDoctor1;
+                }
+                else if (zombieDoctor2 > 0)
+                {
+                    conversionTimer = zombieDoctor2;
+                }
+                else
+                {
+                    conversionTimer = -1;
+                }
+            }
             case Skeleton skeleton ->
-                    conversionTimer = ((IMixinSkeletonEntity) skeleton).minihud_conversionTime();
+                    conversionTimer = ((IMixinConversionTracker) ((IMixinSkeleton) skeleton).minihud_freezingTracker()).minihud_getConversionTime();
             default ->
                     conversionTimer = -1;
         }

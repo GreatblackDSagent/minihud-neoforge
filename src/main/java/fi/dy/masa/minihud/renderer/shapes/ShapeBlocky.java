@@ -13,10 +13,10 @@ import net.minecraft.world.phys.AABB;
 
 import fi.dy.masa.malilib.util.BlockSnap;
 import fi.dy.masa.malilib.util.EntityUtils;
-import fi.dy.masa.malilib.util.position.IntBoundingBox;
 import fi.dy.masa.malilib.util.StringUtils;
 import fi.dy.masa.malilib.util.data.Color4f;
 import fi.dy.masa.malilib.util.data.json.JsonUtils;
+import fi.dy.masa.malilib.util.position.IntBoundingBox;
 import fi.dy.masa.malilib.util.position.Vec3d;
 
 public abstract class ShapeBlocky extends ShapeBase
@@ -98,9 +98,16 @@ public abstract class ShapeBlocky extends ShapeBase
     public JsonObject toJson()
     {
         JsonObject obj = super.toJson();
-        obj.add("snap", new JsonPrimitive(this.snap.getStringValue()));
-        obj.add("combine_quads", new JsonPrimitive(this.combineQuads));
-        return obj;
+
+        if (obj != null)
+        {
+            obj.add("snap", new JsonPrimitive(this.snap.getStringValue()));
+            obj.add("combine_quads", new JsonPrimitive(true));
+
+            return obj;
+        }
+
+        return new JsonObject();
     }
 
     @Override
@@ -120,7 +127,8 @@ public abstract class ShapeBlocky extends ShapeBase
     {
         IntBoundingBox box = this.layerRange.getExpandedBox(this.mc.level, 0);
 
-        Consumer<BlockPos.MutableBlockPos> positionCollector = (pos) -> {
+        Consumer<BlockPos.MutableBlockPos> positionCollector = (pos) ->
+        {
             if (box.contains(pos))
             {
                 positionsOut.add(pos.asLong());

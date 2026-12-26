@@ -1,6 +1,5 @@
 package fi.dy.masa.minihud.event;
 
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import javax.annotation.Nullable;
@@ -20,7 +19,7 @@ import fi.dy.masa.minihud.Reference;
 import fi.dy.masa.minihud.config.Configs;
 import fi.dy.masa.minihud.data.CachedTagManager;
 import fi.dy.masa.minihud.data.DebugDataManager;
-import fi.dy.masa.minihud.data.EntitiesDataManager;
+import fi.dy.masa.minihud.data.EntityDataManager;
 import fi.dy.masa.minihud.data.HudDataManager;
 import fi.dy.masa.minihud.renderer.OverlayRenderer;
 import fi.dy.masa.minihud.renderer.OverlayRendererVillagerInfo;
@@ -57,7 +56,7 @@ public class WorldLoadListener implements IWorldLoadListener
             WorkerDaemonHandler.INSTANCE.resetForceStop();
             DataStorage.getInstance().onWorldPre();
             HudDataManager.getInstance().onWorldPre();
-            EntitiesDataManager.getInstance().onWorldPre();
+            EntityDataManager.getInstance().onWorldPre();
             DebugDataManager.getInstance().onWorldPre();
         }
     }
@@ -68,7 +67,7 @@ public class WorldLoadListener implements IWorldLoadListener
         // Clear the cached data
         DataStorage.getInstance().reset(worldAfter == null);
         HudDataManager.getInstance().reset(worldAfter == null);
-        EntitiesDataManager.getInstance().reset(worldAfter == null);
+        EntityDataManager.getInstance().reset(worldAfter == null);
         OverlayRendererVillagerInfo.INSTANCE.reset(worldAfter == null);
         DebugDataManager.getInstance().reset(worldAfter == null);
         OverlayRenderer.reset();
@@ -83,14 +82,17 @@ public class WorldLoadListener implements IWorldLoadListener
                 WorkerDaemonHandler.INSTANCE.start();
                 CachedTagManager.startCache();
             }
+            else
+            {
+                DataStorage.getInstance().onDimensionChange();
+            }
 
             Configs.checkBaseLanguage();
             this.readStoredDataPerDimension();
             OverlayRenderer.resetRenderTimeout();
             DataStorage.getInstance().onWorldJoin();
-//            DataStorage.getInstance().setWorldRegistryManager(worldAfter.registryAccess());
             HudDataManager.getInstance().onWorldJoin();
-            EntitiesDataManager.getInstance().onWorldJoin();
+            EntityDataManager.getInstance().onWorldJoin();
             DebugDataManager.getInstance().onWorldJoin();
         }
     }
@@ -119,20 +121,22 @@ public class WorldLoadListener implements IWorldLoadListener
         {
             if (Files.exists(file))
             {
-                try
-                {
-                    Files.delete(file);
-                }
-                catch (IOException e)
-                {
-                    MiniHUD.LOGGER.warn("writeDataPerDimension: Failed to delete file '{}'; {}", file, e.getLocalizedMessage());
-                }
+//                try
+//                {
+//                    Files.delete(file);
+//                }
+//                catch (IOException e)
+//                {
+//                    MiniHUD.LOGGER.warn("writeDataPerDimension: Failed to delete file '{}'; {}", file, e.getLocalizedMessage());
+//                }
+
+                FileUtils.delete(file);
             }
-
-            return;
         }
-
-        JsonUtils.writeJsonToFile(root, file);
+        else
+        {
+            JsonUtils.writeJsonToFile(root, file);
+        }
     }
 
     private void writeDataGlobal()
@@ -159,20 +163,22 @@ public class WorldLoadListener implements IWorldLoadListener
         {
             if (Files.exists(file))
             {
-                try
-                {
-                    Files.delete(file);
-                }
-                catch (IOException e)
-                {
-                    MiniHUD.LOGGER.warn("writeDataGlobal: Failed to delete file '{}'; {}", file, e.getLocalizedMessage());
-                }
+//                try
+//                {
+//                    Files.delete(file);
+//                }
+//                catch (IOException e)
+//                {
+//                    MiniHUD.LOGGER.warn("writeDataGlobal: Failed to delete file '{}'; {}", file, e.getLocalizedMessage());
+//                }
+
+                FileUtils.delete(file);
             }
-
-            return;
         }
-
-        JsonUtils.writeJsonToFile(root, file);
+        else
+        {
+            JsonUtils.writeJsonToFile(root, file);
+        }
     }
 
     private void readStoredDataPerDimension()
@@ -234,8 +240,13 @@ public class WorldLoadListener implements IWorldLoadListener
     {
         Path saveDir = getCurrentConfigDirectory();
 
-        if (!Files.exists(saveDir))
+        if (!Files.isDirectory(saveDir))
         {
+            if (Files.exists(saveDir))
+            {
+                FileUtils.delete(saveDir);
+            }
+
             FileUtils.createDirectoriesIfMissing(saveDir);
             //MiniHUD.debugLog("getCurrentStorageFile(): Creating directory '{}'.", saveDir.toAbsolutePath());
         }
@@ -243,6 +254,11 @@ public class WorldLoadListener implements IWorldLoadListener
         if (!Files.isDirectory(saveDir))
         {
             MiniHUD.LOGGER.warn("getCurrentStorageFile(): Failed to create the config directory '{}'", saveDir.toAbsolutePath());
+        }
+
+        if (!Files.isWritable(saveDir))
+        {
+            MiniHUD.LOGGER.warn("getCurrentStorageFile(): Config directory '{}' is not writable", saveDir.toAbsolutePath());
         }
 
         return saveDir.resolve(StringUtils.getStorageFileName(globalData, "", ".json", Reference.MOD_ID + "_default"));

@@ -10,19 +10,17 @@ import com.mojang.blaze3d.vertex.MeshData;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.util.Mth;
 import net.minecraft.util.profiling.ProfilerFiller;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.phys.Vec3;
 
 import fi.dy.masa.malilib.render.MaLiLibPipelines;
-import fi.dy.masa.malilib.util.position.LayerRange;
+import fi.dy.masa.malilib.util.MathUtils;
 import fi.dy.masa.malilib.util.data.Color4f;
+import fi.dy.masa.malilib.util.position.LayerRange;
 import fi.dy.masa.malilib.util.position.PositionUtils;
 import fi.dy.masa.malilib.util.position.Vec3d;
 import fi.dy.masa.minihud.MiniHUD;
@@ -92,6 +90,7 @@ public class OverlayRendererLightningRodRange extends OverlayRendererBase
 		this.layerRange = new LayerRange(null);
 		this.combineQuads = Configs.Generic.LIGHTNING_ROD_RANGE_OVERLAY_COMBINE_QUADS.getBooleanValue();
 		this.useCulling = false;
+		this.renderThrough = false;
 	}
 
 	@Override
@@ -267,7 +266,7 @@ public class OverlayRendererLightningRodRange extends OverlayRendererBase
 	}
 
 	@Override
-	public void update(Vec3 cameraPos, Entity entity, Minecraft mc, ProfilerFiller profiler)
+	public void update(Vec3d cameraPos, Entity entity, Minecraft mc, ProfilerFiller profiler)
 	{
 		if (this.needsUpdate)
 		{
@@ -300,7 +299,7 @@ public class OverlayRendererLightningRodRange extends OverlayRendererBase
 		// Clean up rods that are too far away (beyond render distance + 2 chunks)
 		// This prevents unbounded memory growth as player explores
 		// Follows same pattern as BaseBlockRangeOverlay.updateBlockRanges()
-		final Vec3 entityPos = entity.position();
+		final Vec3d entityPos = Vec3d.of(entity.position());
 		final double maxDist = (mc.options.renderDistance().get() + 2) * 16;
 		final double maxDistSq = maxDist * maxDist;
 
@@ -325,8 +324,8 @@ public class OverlayRendererLightningRodRange extends OverlayRendererBase
 
 		if (!this.initialScanComplete)
 		{
-			final int centerChunkX = Mth.floor(entity.getX()) >> 4;
-			final int centerChunkZ = Mth.floor(entity.getZ()) >> 4;
+			final int centerChunkX = MathUtils.floor(entity.getX()) >> 4;
+			final int centerChunkZ = MathUtils.floor(entity.getZ()) >> 4;
 			int radius = Math.min(mc.options.renderDistance().get(), 8);
 
 			for (int xOff = -radius; xOff <= radius; xOff++)
@@ -596,7 +595,7 @@ public class OverlayRendererLightningRodRange extends OverlayRendererBase
 	}
 
 	@Override
-	public void render(Vec3 cameraPos, Minecraft mc, ProfilerFiller profiler)
+	public void render(Vec3d cameraPos, Minecraft mc, ProfilerFiller profiler)
 	{
 		Level world = mc.level;
 
@@ -616,7 +615,7 @@ public class OverlayRendererLightningRodRange extends OverlayRendererBase
 		{
 			// Mark ALL rods dirty (camera-relative vertices changed)
 			this.lightningRods.forEach(RodEntry::markDirty);
-			this.lastUpdatePos = BlockPos.containing(cameraPos);
+			this.lastUpdatePos = BlockPos.containing(cameraPos.toVanilla());
 		}
 
 		// Get colors once for all rods
@@ -636,7 +635,7 @@ public class OverlayRendererLightningRodRange extends OverlayRendererBase
 	}
 
 	@Override
-	public void draw(Vec3 cameraPos)
+	public void draw(Vec3d cameraPos)
 	{
 		// Draw all per-rod VBOs
 		for (RodEntry entry : this.lightningRods)
@@ -733,13 +732,13 @@ public class OverlayRendererLightningRodRange extends OverlayRendererBase
 			String name = "LightningRod@" + pos.toShortString();
 			this.attractionVbo = new RenderObjectVbo(
 					() -> name + "/Attraction",
-					MaLiLibPipelines.MINIHUD_SHAPE_OFFSET_NO_CULL);
+					MaLiLibPipelines.POSITION_COLOR_MASA_LEQUAL_DEPTH_OFFSET_3, 0);
 			this.damageVbo = new RenderObjectVbo(
 					() -> name + "/Damage",
-					MaLiLibPipelines.MINIHUD_SHAPE_OFFSET_NO_CULL);
+					MaLiLibPipelines.POSITION_COLOR_MASA_LEQUAL_DEPTH_OFFSET_3, 0);
 			this.outlineVbo = new RenderObjectVbo(
 					() -> name + "/Outline",
-					MaLiLibPipelines.DEBUG_LINES_MASA_SIMPLE_LEQUAL_DEPTH);
+					MaLiLibPipelines.FAKE_LINES_TRANSLUCENT_LEQUAL_DEPTH_OFFSET_4, 0);
 		}
 
 		/**
@@ -754,19 +753,12 @@ public class OverlayRendererLightningRodRange extends OverlayRendererBase
 		 * @param damageColor     Color for damage zone
 		 * @param lineWidth       Line width for outlines
 		 */
-		public void buildVBOs(Vec3 cameraPos, boolean combineQuads, ShapeRenderType renderType,
+		public void buildVBOs(Vec3d cameraPos, boolean combineQuads, ShapeRenderType renderType,
 		                      LayerRange layerRange, Color4f attractionColor, Color4f damageColor,
 		                      float lineWidth)
 		{
-			if (!this.isEligible)
-			{
-				return;
-			}
-
-			if (!this.needsVboRebuild)
-			{
-				return;
-			}
+			if (!this.isEligible) { return; }
+			if (!this.needsVboRebuild) { return; }
 
 			// Calculate rod coordinates once (used by damage box and outline)
 			double rodX = this.pos.getX() + 0.5 - cameraPos.x;
@@ -776,8 +768,9 @@ public class OverlayRendererLightningRodRange extends OverlayRendererBase
 			// Build attraction zone VBO (only if sphere data is ready)
 			if (!this.positions.isEmpty() && this.test != null)
 			{
+				// MINIHUD_SHAPE_OFFSET_NO_CULL
 				BufferBuilder builder = this.attractionVbo.start(
-						() -> "attraction", MaLiLibPipelines.MINIHUD_SHAPE_OFFSET_NO_CULL);
+						() -> "attraction", MaLiLibPipelines.POSITION_COLOR_MASA_LEQUAL_DEPTH_OFFSET_3, 0);
 
 				if (combineQuads)
 				{
@@ -811,8 +804,9 @@ public class OverlayRendererLightningRodRange extends OverlayRendererBase
 			}
 
 			// Build damage zone VBO (always - doesn't need sphere data)
+			// MINIHUD_SHAPE_OFFSET_NO_CULL
 			BufferBuilder builder = this.damageVbo.start(
-					() -> "damage", MaLiLibPipelines.MINIHUD_SHAPE_OFFSET_NO_CULL);
+					() -> "damage", MaLiLibPipelines.POSITION_COLOR_MASA_LEQUAL_DEPTH_OFFSET_3, 0);
 
 			fi.dy.masa.malilib.render.RenderUtils.drawBoxAllSidesBatchedQuads(
 					(float) (rodX - DAMAGE_ZONE_HORIZONTAL_RADIUS),
@@ -844,26 +838,26 @@ public class OverlayRendererLightningRodRange extends OverlayRendererBase
 
 			// Build outline VBO
 			builder = this.outlineVbo.start(
-					() -> "outline", MaLiLibPipelines.DEBUG_LINES_MASA_SIMPLE_LEQUAL_DEPTH);
+					() -> "outline", MaLiLibPipelines.FAKE_LINES_TRANSLUCENT_LEQUAL_DEPTH_OFFSET_4, 0);
 
 			// Add sphere outlines only if data is ready
 			if (!this.positions.isEmpty() && this.test != null)
 			{
 				if (combineQuads)
 				{
-					RenderUtils.renderQuadLines(this.quads, attractionColor,
-					                            0, cameraPos, lineWidth, builder);
+					RenderUtils.renderQuadFakeLines(this.quads, attractionColor,
+					                                0, cameraPos, lineWidth, builder);
 				}
 				else
 				{
-					RenderUtils.renderCircleBlockOutlines(this.positions,
-					                                      PositionUtils.ALL_DIRECTIONS, this.test, renderType, layerRange,
-					                                      attractionColor, 0, cameraPos, lineWidth, builder);
+					RenderUtils.renderCircleBlockFakeOutlines(this.positions,
+					                                          PositionUtils.ALL_DIRECTIONS, this.test, renderType, layerRange,
+					                                          attractionColor, 0, cameraPos, lineWidth, builder);
 				}
 			}
 
 			// Add damage zone box outline (always - doesn't need sphere data)
-			fi.dy.masa.malilib.render.RenderUtils.drawBoxAllEdgesBatchedLines(
+			fi.dy.masa.malilib.render.RenderUtils.drawBoxAllEdgesBatchedFakeLines(
 					(float) (rodX - DAMAGE_ZONE_HORIZONTAL_RADIUS),
 					(float) (rodY + DAMAGE_ZONE_VERTICAL_MIN),
 					(float) (rodZ - DAMAGE_ZONE_HORIZONTAL_RADIUS),
@@ -899,7 +893,7 @@ public class OverlayRendererLightningRodRange extends OverlayRendererBase
 		 * Draw this rod's VBOs.
 		 * Only draws if rod is eligible and VBOs have been uploaded.
 		 */
-		public void draw(Vec3 cameraPos)
+		public void draw(Vec3d cameraPos)
 		{
 			if (!this.isEligible)
 			{

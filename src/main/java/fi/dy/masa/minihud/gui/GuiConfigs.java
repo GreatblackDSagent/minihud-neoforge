@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import com.google.common.collect.ImmutableList;
+
 import fi.dy.masa.malilib.config.ConfigType;
 import fi.dy.masa.malilib.config.ConfigUtils;
 import fi.dy.masa.malilib.config.IConfigBase;
@@ -12,14 +13,11 @@ import fi.dy.masa.malilib.gui.GuiBase;
 import fi.dy.masa.malilib.gui.GuiConfigsBase;
 import fi.dy.masa.malilib.gui.button.ButtonBase;
 import fi.dy.masa.malilib.gui.button.ButtonGeneric;
-import fi.dy.masa.malilib.gui.button.IButtonActionListener;
+import fi.dy.masa.malilib.gui.button.IButtonActionHandler;
 import fi.dy.masa.malilib.gui.interfaces.IConfigGuiAllTab;
 import fi.dy.masa.malilib.util.StringUtils;
 import fi.dy.masa.minihud.Reference;
-import fi.dy.masa.minihud.config.Configs;
-import fi.dy.masa.minihud.config.InfoToggle;
-import fi.dy.masa.minihud.config.RendererToggle;
-import fi.dy.masa.minihud.config.StructureToggle;
+import fi.dy.masa.minihud.config.*;
 
 public class GuiConfigs extends GuiConfigsBase implements IConfigGuiAllTab
 {
@@ -163,6 +161,10 @@ public class GuiConfigs extends GuiConfigsBase implements IConfigGuiAllTab
             list.addAll(RENDERER_LIST.stream().map(this::wrapConfig).toList());
             return ConfigOptionWrapper.createFor(list);
         }
+        else if (tab == ConfigGuiTab.GENERIC_HOTKEYS)
+        {
+            return ConfigOptionWrapper.createFor(Hotkeys.HOTKEY_LIST);
+        }
 
         return Collections.emptyList();
     }
@@ -193,6 +195,7 @@ public class GuiConfigs extends GuiConfigsBase implements IConfigGuiAllTab
         // Overlay Renderers
         list.addAll(RENDERER_LIST.stream().map(this::wrapConfig).toList());
         configs.addAll(ConfigOptionWrapper.createFor(list));
+        configs.addAll(ConfigOptionWrapper.createFor(Hotkeys.HOTKEY_LIST));
 
         return configs;
     }
@@ -212,10 +215,10 @@ public class GuiConfigs extends GuiConfigsBase implements IConfigGuiAllTab
         return new BooleanHotkeyGuiWrapper(config.getToggleOption().getName(), config.getToggleOption(), config.getHotkey().getKeybind());
     }
 
-    private record ButtonListenerConfigTabs(ConfigGuiTab tab, GuiConfigs parent) implements IButtonActionListener
+    private record ButtonListenerConfigTabs(ConfigGuiTab tab, GuiConfigs parent) implements IButtonActionHandler
     {
         @Override
-        public void actionPerformedWithButton(ButtonBase button, int mouseButton)
+        public boolean handleAction(ButtonBase button, int mouseButton)
         {
             GuiConfigs.tab = this.tab;
 
@@ -232,6 +235,8 @@ public class GuiConfigs extends GuiConfigsBase implements IConfigGuiAllTab
                 }
                 this.parent.initGui();
             }
+
+            return true;
         }
     }
 
@@ -243,6 +248,7 @@ public class GuiConfigs extends GuiConfigsBase implements IConfigGuiAllTab
         INFO_LINES          ("minihud.gui.button.config_gui.info_lines"),
         STRUCTURES          ("minihud.gui.button.config_gui.structures"),
         RENDERERS           ("minihud.gui.button.config_gui.renderers"),
+        GENERIC_HOTKEYS     ("minihud.gui.button.config_gui.generic_hotkeys"),
         SHAPES              ("minihud.gui.button.config_gui.shapes");
 
         private final String translationKey;

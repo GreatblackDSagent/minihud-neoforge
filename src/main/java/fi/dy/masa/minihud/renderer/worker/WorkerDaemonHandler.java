@@ -242,12 +242,6 @@ public class WorkerDaemonHandler implements IThreadDaemonHandler<AbstractWorkerT
 		this.stop();
 	}
 
-	public void gc()
-	{
-		MiniHUD.debugLog("WorkerDaemonHandler: Executing Garbage collection");
-		System.gc();
-	}
-
 	@Override
 	public void close() throws Exception
 	{

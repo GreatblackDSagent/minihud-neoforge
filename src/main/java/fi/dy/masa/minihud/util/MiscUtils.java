@@ -8,6 +8,7 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import it.unimi.dsi.fastutil.objects.Reference2IntMap;
 import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
+import net.minecraft.world.entity.animal.fish.Salmon;
 import org.apache.commons.lang3.math.Fraction;
 
 import com.mojang.serialization.DataResult;
@@ -39,10 +40,10 @@ import net.minecraft.world.level.block.entity.BeehiveBlockEntity;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 
-import fi.dy.masa.malilib.util.position.IntBoundingBox;
 import fi.dy.masa.malilib.util.StringUtils;
 import fi.dy.masa.malilib.util.data.DataBlockUtils;
 import fi.dy.masa.malilib.util.data.tag.CompoundData;
+import fi.dy.masa.malilib.util.position.IntBoundingBox;
 import fi.dy.masa.malilib.util.time.DurationFormat;
 import fi.dy.masa.malilib.util.time.TimeFormat;
 import fi.dy.masa.minihud.config.Configs;
@@ -137,13 +138,11 @@ public class MiscUtils
     public static void addAxolotlTooltip(ItemStack stack, Consumer<Component> lines)
     {
         Axolotl.Variant variant = stack.getComponents().getOrDefault(DataComponents.AXOLOTL_VARIANT, Axolotl.Variant.LUCY);
-
 //        MiniHUD.LOGGER.error("addAxolotlTooltip(): NBT: [{}]", nbt.toString());
         int variantId = variant.getId();
-//        AxolotlEntity.Variant variant = AxolotlEntity.Variant.byIndex(variantId);
         String variantName = variant.getName();
-        MutableComponent labelText = Component.translatable("minihud.label.axolotl_tooltip.label");
-        MutableComponent valueText = Component.translatable("minihud.label.axolotl_tooltip.value", variantName, variantId);
+        MutableComponent labelText = StringUtils.translateAsText("minihud.label.axolotl_tooltip.label").copy();
+        MutableComponent valueText = StringUtils.translateAsText("minihud.label.axolotl_tooltip.value", variantName, variantId).copy();
 
         if (variantId < AXOLOTL_COLORS.length)
         {
@@ -151,6 +150,14 @@ public class MiscUtils
         }
 
         lines.accept(labelText.append(valueText));
+    }
+
+    public static void addSalmonTooltip(ItemStack stack, Consumer<Component> lines)
+    {
+        Salmon.Variant variant = stack.getComponents().getOrDefault(DataComponents.SALMON_SIZE, Salmon.Variant.DEFAULT);
+        String variantName = variant.getSerializedName();
+
+        lines.accept(StringUtils.translateAsText("minihud.label.salmon_tooltip.label_" + variantName));
     }
 
     public static void addBeeTooltip(ItemStack stack, Consumer<Component> lines)
@@ -194,7 +201,6 @@ public class MiscUtils
                     babyCount++;
                 }
 
-                //beeName.ifPresent(text -> lines.accept(StringUtils.translateAsText("minihud.label.bee_tooltip.name", text.getString())));
                 beeName.ifPresent(text -> lines.accept(Component.translatable("minihud.label.bee_tooltip.name", text)));
             }
 

@@ -6,10 +6,7 @@ import com.google.common.collect.ImmutableList;
 import fi.dy.masa.malilib.gui.GuiBase;
 import fi.dy.masa.malilib.gui.GuiListBase;
 import fi.dy.masa.malilib.gui.Message.MessageType;
-import fi.dy.masa.malilib.gui.button.ButtonBase;
-import fi.dy.masa.malilib.gui.button.ButtonGeneric;
-import fi.dy.masa.malilib.gui.button.ButtonOnOff;
-import fi.dy.masa.malilib.gui.button.IButtonActionListener;
+import fi.dy.masa.malilib.gui.button.*;
 import fi.dy.masa.malilib.gui.interfaces.ISelectionListener;
 import fi.dy.masa.malilib.gui.widgets.WidgetDropDownList;
 import fi.dy.masa.malilib.util.InfoUtils;
@@ -38,7 +35,6 @@ public class GuiShapeManager extends GuiListBase<ShapeBase, WidgetShapeEntry, Wi
 
         // The position will get updated later
         this.widgetDropDown = new WidgetDropDownList<>(0, 0, 160, 18, 200, 10, ImmutableList.copyOf(ShapeType.values()), ShapeType::getDisplayName);
-        this.widgetDropDown.setZLevel(100);
     }
 
     @Override
@@ -61,9 +57,13 @@ public class GuiShapeManager extends GuiListBase<ShapeBase, WidgetShapeEntry, Wi
         super.initGui();
 
         this.clearWidgets();
-        this.clearButtons();
+//        this.clearButtons();
         this.createTabButtons();
-        this.getListWidget().refreshEntries();
+
+        if (this.getListWidget() != null)
+        {
+            this.getListWidget().refreshEntries();
+        }
     }
 
     protected void createTabButtons()
@@ -86,16 +86,23 @@ public class GuiShapeManager extends GuiListBase<ShapeBase, WidgetShapeEntry, Wi
             x += this.createTabButton(x, y, width, tab);
         }
 
-        String name = StringUtils.translate("minihud.gui.button.add_shape");
-        ButtonGeneric addShapeButton = new ButtonGeneric(this.getScreenWidth() - 10, y, -1, true, name);
+        int xOff = this.getScreenWidth() - 10;
+
+        String name = StringUtils.translate("minihud.gui.button.import");
+        ButtonGeneric importShapeButton = new ButtonGeneric(xOff, y, -1, true, name);
+        xOff -= (importShapeButton.getWidth() + 4);
+
+        name = StringUtils.translate("minihud.gui.button.add_shape");
+        ButtonGeneric addShapeButton = new ButtonGeneric(xOff, y, -1, true, name);
 
         // Check if there is enough space to put the dropdown widget and
         // the button at the end of the last tab button row
-        if (rows < 2 || (this.getScreenWidth() - 10 - x < (addShapeButton.getWidth() + this.widgetDropDown.getWidth() + 4)))
+        if (rows < 2 || (this.getScreenWidth() - 10 - x < (importShapeButton.getWidth() + addShapeButton.getWidth() + this.widgetDropDown.getWidth() + 8)))
         {
             y += 22;
         }
 
+        importShapeButton.setY(y);
         addShapeButton.setY(y);
 
         this.setListPosition(this.getListX(), y + 20);
@@ -107,7 +114,15 @@ public class GuiShapeManager extends GuiListBase<ShapeBase, WidgetShapeEntry, Wi
         this.widgetDropDown.setPosition(addShapeButton.getX() - this.widgetDropDown.getWidth() - 4, y + 1);
 
         this.addWidget(this.widgetDropDown);
-        this.addButton(addShapeButton, (btn, mbtn) -> {
+        this.addButton(importShapeButton, (b, mb) ->
+        {
+            GuiShapesImport gui = new GuiShapesImport();
+            gui.setParent(this);
+            GuiBase.openGui(gui);
+            return true;
+        });
+        this.addButton(addShapeButton, (btn, mbtn) ->
+        {
             ShapeType shape = this.widgetDropDown.getSelectedEntry();
 
             if (shape != null)
@@ -119,13 +134,16 @@ public class GuiShapeManager extends GuiListBase<ShapeBase, WidgetShapeEntry, Wi
             {
                 InfoUtils.showGuiOrInGameMessage(MessageType.ERROR, "Select the shape from the dropdown");
             }
+
+            return true;
         });
     }
 
-    protected void toggleShapeRendererOnOff()
+    protected boolean toggleShapeRendererOnOff()
     {
         RendererToggle.SHAPE_RENDERER.toggleBooleanValue();
         this.shapeRendererToggleButton.updateDisplayString(RendererToggle.SHAPE_RENDERER.getBooleanValue());
+        return true;
     }
 
     protected int createTabButton(int x, int y, int width, ConfigGuiTab tab)
@@ -150,7 +168,7 @@ public class GuiShapeManager extends GuiListBase<ShapeBase, WidgetShapeEntry, Wi
         return new WidgetListShapes(listX, listY, this.getBrowserWidth(), this.getBrowserHeight(), 0, this);
     }
 
-    public static class ButtonListenerTab implements IButtonActionListener
+    public static class ButtonListenerTab implements IButtonActionHandler
     {
         private final ConfigGuiTab tab;
 
@@ -160,10 +178,11 @@ public class GuiShapeManager extends GuiListBase<ShapeBase, WidgetShapeEntry, Wi
         }
 
         @Override
-        public void actionPerformedWithButton(ButtonBase button, int mouseButton)
+        public boolean handleAction(ButtonBase button, int mouseButton)
         {
             GuiConfigs.tab = this.tab;
             GuiBase.openGui(new GuiConfigs());
+            return true;
         }
     }
 }
